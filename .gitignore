@@ -1,0 +1,20 @@
+# Build output, downloads and built helpers
+.zig-cache/
+zig-out/
+.cache/
+__pycache__/
+
+# Editors and tools
+.idea/
+.vscode/
+.claude/
+*.swp
+
+# Desktop files
+.DS_Store
+Thumbs.db
+
+# Signing keys
+*.p12
+*.pfx
+.env

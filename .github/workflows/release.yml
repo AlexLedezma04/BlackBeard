@@ -1,0 +1,108 @@
+name: Release
+
+# Push a tag like v1.0.0 to build every download and publish it on the Releases
+# page. Run it by hand to only build them, as workflow artifacts.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # Linux and Windows packages, the sources, and ffmpeg for the mac job.
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+      - name: Check the tag
+        if: github.ref_type == 'tag'
+        run: grep -qF ".version = \"${GITHUB_REF_NAME#v}\"" build.zig.zon
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq squashfs-tools
+      - run: zig build test
+      - name: Package
+        run: |
+          for target in linux-x86_64 linux-aarch64 windows-x86_64 windows-aarch64 sources; do
+            tools/package/package.sh $target
+          done
+          tools/ffmpeg/build.sh macos-x86_64
+          tools/ffmpeg/build.sh macos-aarch64
+          zig build size size-tools
+          # A tarball keeps the programs executable.
+          tar -czf macos-ffmpeg.tar.gz .cache/helpers/*/macos-*
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: packages
+          path: zig-out/packages/*
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-ffmpeg
+          path: macos-ffmpeg.tar.gz
+
+  # Needs Apple's SDK, codesign and hdiutil.
+  macos:
+    needs: build
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: macos-ffmpeg
+      - run: |
+          tar -xzf macos-ffmpeg.tar.gz
+          tools/package/package.sh macos-x86_64
+          tools/package/package.sh macos-aarch64
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos
+          path: zig-out/packages/*
+
+  # WiX makes the .msi and runs on Windows.
+  msi:
+    needs: build
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: packages
+          path: packages
+      - run: dotnet tool install --global wix --version 5.0.2
+      - run: |
+          mkdir msi
+          for zip in packages/*-windows-*.zip; do
+            name=$(basename "$zip" .zip)
+            version=$(echo "$name" | cut -d- -f2)
+            arch=x64; [[ $name == *aarch64 ]] && arch=arm64
+            7z x "$zip" > /dev/null
+            wix build tools/package/blackbeard.wxs -arch $arch -d Version=$version -d AppDir="$name" -o "msi/$name.msi"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: msi
+          path: msi/*.msi
+
+  publish:
+    if: github.ref_type == 'tag'
+    needs: [build, macos, msi]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: "{packages,macos,msi}"
+          merge-multiple: true
+          path: dist
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          sha256sum * > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" * --repo "$GITHUB_REPOSITORY" --title "BlackBeard ${GITHUB_REF_NAME#v}" --generate-notes

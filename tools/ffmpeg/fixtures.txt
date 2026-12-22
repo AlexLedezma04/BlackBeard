@@ -1,0 +1,12 @@
+# Samples our own encoders cannot make, from the FFmpeg FATE suite:
+# <id> <ext> <url> <sha256>
+# FATE's aob, FLAC-with-cover and other ape samples do not decode cleanly.
+aob-lpcm aob https://fate-suite.ffmpeg.org/mpegps/pcm_aud.mpg 5c4ca95af37caf20af9c857f3ad2b70526a5fc0b07417e6c27687f03db8812bc
+dff-dst dff https://fate-suite.ffmpeg.org/dst/dst-64fs44-2ch.dff 29d305bd19731ce079324ed14ac17254f254115d7787b5646a943e367b238ed0
+ape-24bit-stereo ape https://fate-suite.ffmpeg.org/lossless-audio/24bit-interim-stereo.ape 70ed46104f583b37ae683405d0c06eb7cd58ad6cdb16d364d5d662b63f87d3b9
+ogg-vorbis ogg https://fate-suite.ffmpeg.org/vorbis/1.0-test_small.ogg 9f510e92b976eaf735009b444511f856db601eb13698b54fdfc9c4e078f9f3bc
+ogg-opus ogg https://fate-suite.ffmpeg.org/ogg/intro-partial.opus 16a82ea372996d382350228562c8c9bdf8fad5ce5490023d0668a572aef4ae60
+mlp mlp https://fate-suite.ffmpeg.org/lossless-audio/luckynight-partial.mlp 977d51f8526dc14bd9465a6b72b5d2336c6aa8fbc9e7e867870def4ba49520b5
+truehd thd https://fate-suite.ffmpeg.org/truehd/ticket-1726-monocut.thd ca1f6a3deb550fa17f50c9fa8e54904413b75c972a4cb6583735db8672fe7833
+m4a-alac m4a https://fate-suite.ffmpeg.org/lossless-audio/inside.m4a 882dd6d3636175459564df1be2c17719bf0df3d5842ff3a03c59f8a32774bf0b
+mp3-cover mp3 https://fate-suite.ffmpeg.org/exif/embedded_small.mp3 4ab7aa42d4037f8530ae73dab7684948a3b21d36448bf5db86947f5dd755ddbe

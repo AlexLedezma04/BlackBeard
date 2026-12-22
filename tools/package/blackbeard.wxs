@@ -1,0 +1,25 @@
+<!-- Built by release.yml: AppDir is the unpacked zip. -->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="BlackBeard" Manufacturer="Alex Ledezma" Version="$(Version)" UpgradeCode="7b0f6c1e-52d4-4f0b-9a3e-c6d81e2f4a97" Scope="perMachine">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of BlackBeard is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+    <Icon Id="AppIcon.ico" SourceFile="assets\icons\blackbeard.ico" />
+    <Property Id="ARPPRODUCTICON" Value="AppIcon.ico" />
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="BlackBeard" />
+    </StandardDirectory>
+    <ComponentGroup Id="App" Directory="INSTALLFOLDER">
+      <Files Include="$(AppDir)\**" />
+    </ComponentGroup>
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Component Id="StartMenu">
+        <Shortcut Id="MenuShortcut" Name="BlackBeard" Description="Split, extract, convert and rename music files" Target="[INSTALLFOLDER]blackbeard.exe" WorkingDirectory="INSTALLFOLDER" />
+        <RegistryValue Root="HKLM" Key="Software\BlackBeard" Name="installed" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </StandardDirectory>
+    <Feature Id="Main">
+      <ComponentGroupRef Id="App" />
+      <ComponentRef Id="StartMenu" />
+    </Feature>
+  </Package>
+</Wix>

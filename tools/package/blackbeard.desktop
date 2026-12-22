@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=BlackBeard
+Comment=Split, extract, convert and rename music files
+Exec=blackbeard
+Icon=blackbeard
+Categories=AudioVideo;Audio;
+StartupWMClass=blackbeard
+Terminal=false

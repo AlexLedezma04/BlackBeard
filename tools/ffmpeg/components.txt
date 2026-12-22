@@ -1,0 +1,98 @@
+# What our ffmpeg can do; everything else is disabled.
+# Each line is a configure flag: --enable-<kind>=<name>
+
+decoder flac
+decoder alac
+decoder wavpack
+decoder ape
+decoder mp3
+decoder mp3float
+decoder aac
+decoder aac_fixed
+decoder vorbis
+decoder opus
+decoder pcm_u8
+decoder pcm_s8
+decoder pcm_s16le
+decoder pcm_s16be
+decoder pcm_s24le
+decoder pcm_s24be
+decoder pcm_s32le
+decoder pcm_s32be
+decoder pcm_f32le
+decoder pcm_f32be
+decoder pcm_f64le
+decoder pcm_f64be
+decoder dsd_lsbf
+decoder dsd_msbf
+decoder dsd_lsbf_planar
+decoder dsd_msbf_planar
+decoder mlp
+decoder truehd
+# .aob, and DST-compressed .dff
+decoder pcm_dvd
+decoder dst
+# Cover art
+decoder mjpeg
+decoder png
+
+encoder flac
+encoder alac
+encoder wavpack
+encoder aac
+encoder libmp3lame
+encoder pcm_s16le
+encoder pcm_s24le
+encoder pcm_s32le
+encoder png
+
+demuxer flac
+demuxer wav
+demuxer w64
+demuxer aiff
+demuxer ape
+demuxer mp3
+demuxer aac
+demuxer mov
+demuxer ogg
+demuxer wv
+demuxer dsf
+demuxer iff
+demuxer mlp
+demuxer truehd
+demuxer mpegps
+
+# aiff: the CUE Splitter copies a source into its own format.
+muxer flac
+muxer wav
+muxer ipod
+muxer mp4
+muxer adts
+muxer mp3
+muxer wv
+muxer aiff
+muxer null
+
+parser flac
+parser mpegaudio
+parser aac
+parser mlp
+parser vorbis
+parser opus
+parser mjpeg
+parser png
+
+protocol file
+protocol pipe
+
+# -ac, -ar and -sample_fmt insert these.
+filter aresample
+filter aformat
+filter anull
+filter format
+filter null
+filter scale
+filter pan
+filter channelmap
+
+bsf aac_adtstoasc

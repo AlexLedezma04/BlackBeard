@@ -1,0 +1,11 @@
+--- a/libs/libsacd/scarletbook_output.c
++++ b/libs/libsacd/scarletbook_output.c
+@@ -911,7 +911,7 @@
+     scarletbook_output_interrupt(output);
+     ret = sysThreadJoin(output->processing_thread_id, &thr_exit_code);
+ #else
+-    scarletbook_output_interrupt(output);
++    // BlackBeard: no interrupt here. It could stop a track that was still being written.
+     ret = pthread_join(output->processing_thread_id, &thr_exit_code);
+ #endif    
+     if (ret != 0)

@@ -1,0 +1,12 @@
+BlackBeard runs these separate helper programs:
+
+  ffmpeg, ffprobe  LGPL-2.1, with LAME (LGPL-2.0) and zlib
+  sacd_extract     GPL-2.0, from sacd-ripper with one fix of ours, with GNU
+                   libiconv (LGPL-2.0)
+
+Their complete source and build scripts are in
+blackbeard-@VERSION@-helper-sources.tar.gz, offered at the same place as this
+download. ffmpeg-sources.txt and sacd-ripper-PIN name the exact versions.
+
+To use your own build of one, replace its file in the bin folder (on macOS,
+BlackBeard.app/Contents/Helpers).

@@ -1,0 +1,35 @@
+--- a/libs/libsacd/sacd_reader.c
++++ b/libs/libsacd/sacd_reader.c
+@@ -133,7 +133,7 @@
+ sacd_reader_t *sacd_open(const char *ppath)
+ {
+ #if defined(WIN32) || defined(_WIN32) || defined(_MSC_VER)
+-    struct _stat   fileinfo_win;
++    struct _stat64 fileinfo_win; // BlackBeard: _stat fails on files over 2 GiB.
+ #else
+     struct stat   fileinfo;
+ #endif
+@@ -174,7 +174,7 @@
+     wchar_t *w_pathname;
+     
+     CHAR2WCHAR(w_pathname, path);
+-    ret = _wstat(w_pathname, &fileinfo_win);
++    ret = _wstat64(w_pathname, &fileinfo_win);
+     free(w_pathname);
+ #else
+     ret = stat(path, &fileinfo);
+--- a/tools/sacd_extract/main.c
++++ b/tools/sacd_extract/main.c
+@@ -808,7 +808,11 @@
+     // Get the current working directory:
+     char *buffer;
+ #if defined(WIN32) || defined(_WIN32)
+-    if ((buffer = _getcwd(NULL, 0)) == NULL)
++    // BlackBeard: _getcwd is not UTF-8, so a folder with an accent stopped the program.
++    wchar_t *wide = _wgetcwd(NULL, 0);
++    buffer = wide == NULL ? NULL : (char *)charset_convert((char *)wide, wcslen(wide) * sizeof(wchar_t), "UCS-2-INTERNAL", "UTF-8");
++    free(wide);
++    if (buffer == NULL)
+     {
+         perror("_getcwd error");
+         fwprintf(stdout, L"\n\n Error: Cannot get the working directory.\n");
