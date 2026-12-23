@@ -491,6 +491,7 @@ const macos_sources = [_][]const u8{
     "thread/pthread/SDL_systls.c",
     "time/unix/SDL_systime.c",
     "timer/unix/SDL_systimer.c",
+    "tray/dummy/SDL_tray.c",
     "video/cocoa/SDL_cocoaclipboard.m",
     "video/cocoa/SDL_cocoaevents.m",
     "video/cocoa/SDL_cocoakeyboard.m",
