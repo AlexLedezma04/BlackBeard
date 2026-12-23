@@ -81,7 +81,8 @@ jobs:
             version=$(echo "$name" | cut -d- -f2)
             arch=x64; [[ $name == *aarch64 ]] && arch=arm64
             7z x "$zip" > /dev/null
-            wix build tools/package/blackbeard.wxs -arch $arch -d Version=$version -d AppDir="$name" -o "msi/$name.msi"
+            # A full path: WiX starts from the .wxs folder, and only warns (8601) when it finds no files.
+            wix build tools/package/blackbeard.wxs -wx8601 -arch $arch -d Version=$version -d AppDir="$GITHUB_WORKSPACE/$name" -o "msi/$name.msi"
           done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
