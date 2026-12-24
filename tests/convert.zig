@@ -107,7 +107,7 @@ fn convertInputs(root: []const u8, tools: service.Tools, paths: []const []const 
         for (convert.config.output_formats) |target| {
             const config = settingsFor(target, info);
             // Under its own name a file may be converted to what it already is.
-            const output_name = try std.mem.concat(a, u8, &.{ "new ", try convert.naming.defaultName(a, name, target) });
+            const output_name = try std.mem.concat(a, u8, &.{ "new ", try bb.text.naming.defaultName(a, name, target.extension()) });
             const item: service.Item = .{ .source = path, .format = format, .info = info, .output_name = output_name };
             if (try convert.validate.task(a, testing.io, .{ .path = path, .format = format, .info = info, .config = config, .renamed = true })) |_| continue;
             const out = try std.fmt.allocPrint(a, "{s}/out{d}{s}", .{ root, n, @tagName(target) });
@@ -120,7 +120,7 @@ fn convertInputs(root: []const u8, tools: service.Tools, paths: []const []const 
                 problems += 1;
                 continue;
             }
-            const written = try std.fs.path.join(a, &.{ out, try convert.naming.outputFileName(a, item.output_name, name, target) });
+            const written = try std.fs.path.join(a, &.{ out, try bb.text.naming.outputFileName(a, item.output_name, name, target.extension()) });
             const got = (try probe.analyze(a, testing.io, tools.ffprobe, written)).info;
             const want_codec = try expectedCodec(a, config);
             const want_bits = if (convert.config.isLossySetting(target)) null else config.bit_depth;

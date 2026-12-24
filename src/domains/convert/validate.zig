@@ -19,25 +19,10 @@ pub const Task = struct {
 };
 
 pub fn task(arena: std.mem.Allocator, io: std.Io, t: Task) Error!?[]const u8 {
-    if (try sourceFile(arena, io, t.path)) |why| return why;
+    if (try fs.check.sourceFile(arena, io, t.path)) |why| return why;
     if (try noUpgrade(arena, t.config, t.info)) |why| return why;
     if (try lossyToLossless(arena, t)) |why| return why;
     return nothingToDo(arena, t);
-}
-
-pub fn sourceFile(arena: std.mem.Allocator, io: std.Io, path: []const u8) Error!?[]const u8 {
-    const st = fs.stat(io, path) orelse return try std.fmt.allocPrint(arena, "Source file does not exist: {s}", .{path});
-    if (st.kind != .file) return try std.fmt.allocPrint(arena, "Source path is not a file: {s}", .{path});
-    std.Io.Dir.cwd().access(io, path, .{ .read = true }) catch return try std.fmt.allocPrint(arena, "Cannot read source file: {s}", .{path});
-    if (st.size == 0) return try std.fmt.allocPrint(arena, "Source file is empty: {s}", .{path});
-    return null;
-}
-
-pub fn outputDirectory(arena: std.mem.Allocator, io: std.Io, path: []const u8) Error!?[]const u8 {
-    const st = fs.stat(io, path) orelse return try std.fmt.allocPrint(arena, "Output directory does not exist: {s}", .{path});
-    if (st.kind != .directory) return try std.fmt.allocPrint(arena, "Output path is not a directory: {s}", .{path});
-    std.Io.Dir.cwd().access(io, path, .{ .write = true }) catch return try std.fmt.allocPrint(arena, "Cannot write to output directory: {s}", .{path});
-    return null;
 }
 
 fn noUpgrade(arena: std.mem.Allocator, c: Config, info: ?MediaInfo) Error!?[]const u8 {

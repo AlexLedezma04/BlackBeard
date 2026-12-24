@@ -8,6 +8,7 @@ const names = @import("../../text/names.zig");
 const common = @import("../widgets/common.zig");
 const label = @import("../widgets/label.zig");
 const button = @import("../widgets/button.zig");
+const combo = @import("../widgets/combo.zig");
 const checkbox = @import("../widgets/checkbox.zig");
 const message = @import("../widgets/message.zig");
 const table_zig = @import("../widgets/table.zig");
@@ -68,6 +69,15 @@ pub fn shownField(ui: *Ui, r: Rect, text: []const u8, prompt_text: []const u8) v
     c.box(r, theme.bg_secondary, theme.border, m.border);
     const inner: Rect = .{ .x = r.x + m.field_pad_x, .y = r.y, .w = @max(0, r.w - 2 * m.field_pad_x), .h = r.h };
     if (text.len == 0) label.label(ui, inner, prompt_text, .body, theme.text_muted) else label.label(ui, inner, text, .body, theme.text_primary);
+}
+
+/// A list with its name above `r`.
+pub fn choice(ui: *Ui, state: *combo.Combo, name: []const u8, r: Rect, items: []const []const u8, enabled: bool) bool {
+    const h = ui.canvas.lineHeight(.label);
+    label.label(ui, .{ .x = r.x, .y = r.y - h - 8, .w = r.w, .h = h }, name, .label, theme.text_primary);
+    if (enabled) return combo.combo(ui, state, r, items);
+    shownField(ui, r, "", items[state.selected]);
+    return false;
 }
 
 /// Stands where the files will be. True when clicked.
@@ -203,6 +213,16 @@ pub fn failureOr(notice: *const Notice, table: *const table_zig.Table, rows: any
         if (table.isSelected(i) and row.state.message.len > 0) return .{ .kind = .failed, .text = row.state.message };
     }
     return notice.shown();
+}
+
+/// `rows` is the list behind the table.
+pub fn removeSelected(table: *table_zig.Table, rows: anytype) void {
+    var i = rows.items.len;
+    while (i > 0) {
+        i -= 1;
+        if (table.isSelected(i)) _ = rows.orderedRemove(i);
+    }
+    table.selected.unsetAll();
 }
 
 /// Moves files to the trash, and says in the notice what stayed.

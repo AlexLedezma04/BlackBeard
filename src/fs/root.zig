@@ -1,6 +1,7 @@
 const std = @import("std");
 const names = @import("../text/names.zig");
 
+pub const check = @import("check.zig");
 pub const disk = @import("disk.zig");
 pub const testing = @import("testing.zig");
 pub const trash = @import("trash.zig");
@@ -8,6 +9,11 @@ pub const OutputDir = @import("output_dir.zig").OutputDir;
 
 pub fn stat(io: std.Io, path: []const u8) ?std.Io.Dir.Stat {
     return std.Io.Dir.cwd().statFile(io, path, .{}) catch null;
+}
+
+/// 0 when it is not there.
+pub fn size(io: std.Io, path: []const u8) u64 {
+    return if (stat(io, path)) |s| s.size else 0;
 }
 
 pub fn isFile(io: std.Io, path: []const u8) bool {

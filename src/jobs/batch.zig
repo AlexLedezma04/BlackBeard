@@ -1,6 +1,7 @@
 //! What every batch shares. The functions take the rows of a panel: a slice of
-//! structs with a `state: State`.
+//! structs with a `state: State`, and a `source` path where they need one.
 const std = @import("std");
+const names = @import("../text/names.zig");
 
 pub const Status = enum {
     pending,
@@ -25,6 +26,10 @@ pub const Sink = struct {
     ctx: *anyopaque,
     send: *const fn (ctx: *anyopaque, event: Event) void,
 
+    pub const ignore: Sink = .{ .ctx = undefined, .send = struct {
+        fn send(_: *anyopaque, _: Event) void {}
+    }.send };
+
     pub fn status(self: Sink, index: usize, value: Status, message: []const u8) void {
         self.send(self.ctx, .{ .status = .{ .index = index, .status = value, .message = message } });
     }
@@ -33,7 +38,8 @@ pub const Sink = struct {
 pub const Event = union(enum) {
     progress: struct { index: usize, percent: u8 },
     /// `message` says why it failed; valid only during the call.
-    status: struct { index: usize, status: Status, message: []const u8 = "" },
+    /// `bytes` is the size of what was written, where it is told.
+    status: struct { index: usize, status: Status, message: []const u8 = "", bytes: u64 = 0 },
 };
 
 pub const State = struct {
@@ -41,6 +47,8 @@ pub const State = struct {
     percent: u8 = 0,
     /// Why it failed.
     message: []const u8 = "",
+    /// The size of the output, once it is there.
+    bytes: u64 = 0,
     /// Part of the last batch started.
     in_batch: bool = false,
 
@@ -52,7 +60,7 @@ pub const State = struct {
 
 /// Everything not completed joins the batch.
 pub fn start(rows: anytype) void {
-    for (rows) |*row| row.state = if (row.state.status == .completed) .{ .status = .completed } else .{ .in_batch = true };
+    for (rows) |*row| row.state = if (row.state.status == .completed) .{ .status = .completed, .bytes = row.state.bytes } else .{ .in_batch = true };
 }
 
 pub fn cancel(rows: anytype) void {
@@ -91,6 +99,24 @@ pub fn count(rows: anytype, which: enum { all, in_batch }) Counts {
         }
     }
     return n;
+}
+
+pub fn find(rows: anytype, source: []const u8) ?@TypeOf(&rows[0]) {
+    for (rows) |*row| if (std.mem.eql(u8, row.source, source)) return row;
+    return null;
+}
+
+/// The message, in `arena`, starts with the file's name.
+pub fn setStatus(arena: std.mem.Allocator, row: anytype, status: Status, why: []const u8) !void {
+    row.state.set(status, if (why.len == 0) "" else try std.fmt.allocPrint(arena, "{s}: {s}", .{ names.fileName(row.source), why }));
+}
+
+/// The sources the last batch completed. The caller frees the slice.
+pub fn completedSources(gpa: std.mem.Allocator, rows: anytype) ![]const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    errdefer out.deinit(gpa);
+    for (rows) |row| if (row.state.in_batch and row.state.status == .completed) try out.append(gpa, row.source);
+    return out.toOwnedSlice(gpa);
 }
 
 const testing = std.testing;

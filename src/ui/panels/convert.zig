@@ -15,6 +15,8 @@ const service = convert.service;
 const config = convert.config;
 const batch = @import("../../jobs/batch.zig");
 const Jobs = @import("../../jobs/jobs.zig").Jobs;
+const analysis = @import("analysis.zig");
+const conversion = @import("conversion.zig");
 const probe = @import("../../media/probe.zig");
 const fs = @import("../../fs/root.zig");
 const names = @import("../../text/names.zig");
@@ -36,41 +38,13 @@ const buttons = shared.Buttons(Action);
 
 const Modal = enum { confirm_clear, rename };
 
-/// The strings live in `arena`.
-const Analyzed = struct {
-    arena: std.heap.ArenaAllocator,
-    path: []const u8,
-    result: probe.Result,
-
-    pub fn deinit(self: Analyzed, _: std.mem.Allocator) void {
-        var arena = self.arena;
-        arena.deinit();
-    }
-};
-
-const Msg = union(enum) {
-    progress: struct { index: usize, percent: u8 },
-    /// `why` is owned.
-    status: struct { index: usize, status: batch.Status, why: []u8 },
-    /// Why it could not start. Owned.
-    finished: ?[]u8,
-
-    pub fn deinit(self: Msg, gpa: std.mem.Allocator) void {
-        switch (self) {
-            .progress => {},
-            .status => |s| gpa.free(s.why),
-            .finished => |failure| if (failure) |f| gpa.free(f),
-        }
-    }
-};
-
 pub const Convert = struct {
     env: Env,
     session: convert.session.Session,
     output: fs.OutputDir = .{},
-    analysis: Jobs(Analyzed),
+    analysis: Jobs(analysis.Analyzed),
     /// Its own group, so Cancel never loses files still being analyzed.
-    conversion: Jobs(Msg),
+    conversion: Jobs(conversion.Msg),
     notice: shared.Notice = .{},
     location: shared.PickLocation = .{},
     settings: FormatSettings,
@@ -140,15 +114,7 @@ pub const Convert = struct {
         try self.notice.skipped(gpa, skipped.items, "not audio, or already in the list");
         if (added.items.len == 0) return;
         if (was_empty) try self.output.follow(gpa, added.items[0]);
-        try self.analyze(gpa, tools.ffprobe, added.items);
-    }
-
-    fn analyze(self: *Convert, gpa: std.mem.Allocator, ffprobe: []const u8, paths: []const []const u8) !void {
-        const owned = try dupeAll(gpa, paths);
-        self.analysis.start(analyzeJob, .{ self, gpa, ffprobe, owned }) catch |err| {
-            freePaths(gpa, owned);
-            return err;
-        };
+        try analysis.start(&self.analysis, gpa, tools.ffprobe, added.items);
     }
 
     pub fn poll(self: *Convert, gpa: std.mem.Allocator) !void {
@@ -161,7 +127,7 @@ pub const Convert = struct {
             const rows = self.session.rows.items;
             switch (msg) {
                 .progress => |p| rows[p.index].state.percent = p.percent,
-                .status => |s| try self.session.setStatus(&rows[s.index], s.status, s.why),
+                .status => |s| try batch.setStatus(self.session.arena.allocator(), &rows[s.index], s.status, s.why),
                 .finished => |failure| try self.finished(gpa, failure),
             }
         }
@@ -193,7 +159,7 @@ pub const Convert = struct {
         if (failure) |why| return self.notice.say(gpa, .failed, "{s}", .{why});
         try self.notice.ended(gpa, "Converted", nouns, batch.count(self.session.rows.items, .in_batch));
         if (!self.trash_originals) return;
-        const sources = try self.session.converted(gpa);
+        const sources = try batch.completedSources(gpa, self.session.rows.items);
         defer gpa.free(sources);
         try shared.moveToTrash(gpa, self.env.io, self.env.trash, sources, &self.notice);
     }
@@ -292,12 +258,7 @@ pub const Convert = struct {
     }
 
     fn removeSelected(self: *Convert) void {
-        var i = self.session.rows.items.len;
-        while (i > 0) {
-            i -= 1;
-            if (self.table.isSelected(i)) _ = self.session.rows.orderedRemove(i);
-        }
-        self.table.selected.unsetAll();
+        shared.removeSelected(&self.table, &self.session.rows);
     }
 
     fn print(self: *Convert, comptime fmt: []const u8, args: anytype) []const u8 {
@@ -316,76 +277,13 @@ pub const Convert = struct {
     }
 };
 
-fn analyzeJob(self: *Convert, gpa: std.mem.Allocator, ffprobe: []const u8, paths: []const []const u8) error{Canceled}!void {
-    defer freePaths(gpa, paths);
-    var ctx: AnalyzeCtx = .{ .panel = self, .paths = paths };
-    try service.analyzeAll(gpa, self.analysis.io, ffprobe, paths, .{ .ctx = &ctx, .send = analyzedSend });
-}
-
-const AnalyzeCtx = struct { panel: *Convert, paths: []const []const u8 };
-
-/// Copied: the strings are valid only during the call.
-fn analyzedSend(ctx: *anyopaque, index: usize, result: probe.Result) void {
-    const c: *AnalyzeCtx = @ptrCast(@alignCast(ctx));
-    const msg = copyAnalyzed(c.panel.analysis.mailbox.allocator, c.paths[index], result) catch return;
-    c.panel.analysis.post(msg);
-}
-
-fn copyAnalyzed(gpa: std.mem.Allocator, path: []const u8, result: probe.Result) error{OutOfMemory}!Analyzed {
-    var arena: std.heap.ArenaAllocator = .init(gpa);
-    errdefer arena.deinit();
-    const a = arena.allocator();
-    const p = try a.dupe(u8, path);
-    const copy: probe.Result = switch (result) {
-        .failed => |why| .{ .failed = try a.dupe(u8, why) },
-        .info => |info| blk: {
-            var i = info;
-            if (info.codec) |c| i.codec = try a.dupe(u8, c);
-            if (info.audio_codec) |c| i.audio_codec = try a.dupe(u8, c);
-            break :blk .{ .info = i };
-        },
-    };
-    return .{ .arena = arena, .path = p, .result = copy };
-}
-
 /// Owns `items` and `out_dir`.
 fn convertJob(self: *Convert, gpa: std.mem.Allocator, tools: service.Tools, out_dir: []u8, items: []service.Item, cfg: config.Config) error{Canceled}!void {
     defer {
         gpa.free(items);
         gpa.free(out_dir);
     }
-    const sink: batch.Sink = .{ .ctx = self, .send = convertSend };
-    const failure: ?[]u8 = service.convert(gpa, self.conversion.io, tools, out_dir, cfg, items, sink) catch |err| switch (err) {
-        error.Canceled => return error.Canceled,
-        // Out of memory, an empty text still ends the batch with a failure.
-        error.OutOfMemory => gpa.dupe(u8, @errorName(err)) catch &[_]u8{},
-    };
-    self.conversion.post(.{ .finished = failure });
-}
-
-fn convertSend(ctx: *anyopaque, event: batch.Event) void {
-    const self: *Convert = @ptrCast(@alignCast(ctx));
-    const gpa = self.conversion.mailbox.allocator;
-    self.conversion.post(switch (event) {
-        .progress => |p| .{ .progress = .{ .index = p.index, .percent = p.percent } },
-        .status => |s| .{ .status = .{ .index = s.index, .status = s.status, .why = gpa.dupe(u8, s.message) catch &[_]u8{} } },
-    });
-}
-
-fn dupeAll(gpa: std.mem.Allocator, paths: []const []const u8) ![]const []const u8 {
-    const out = try gpa.alloc([]const u8, paths.len);
-    var n: usize = 0;
-    errdefer {
-        for (out[0..n]) |p| gpa.free(p);
-        gpa.free(out);
-    }
-    while (n < paths.len) : (n += 1) out[n] = try gpa.dupe(u8, paths[n]);
-    return out;
-}
-
-fn freePaths(gpa: std.mem.Allocator, paths: []const []const u8) void {
-    for (paths) |p| gpa.free(p);
-    gpa.free(paths);
+    try conversion.finish(&self.conversion, service.convert(gpa, self.conversion.io, tools, out_dir, cfg, items, conversion.sink(&self.conversion)));
 }
 
 const testing = std.testing;
@@ -400,7 +298,10 @@ fn open(h: *Harness) !void {
 }
 
 fn postAnalyzed(h: *Harness, name: []const u8, info: probe.MediaInfo) !void {
-    h.p.analysis.post(try copyAnalyzed(testing.allocator, h.f.path(name), .{ .info = info }));
+    // The real ones are failures, which must not come after this one.
+    h.p.analysis.cancel();
+    while (h.p.analysis.take()) |msg| msg.deinit(testing.allocator);
+    h.p.analysis.post(try analysis.Analyzed.copy(testing.allocator, h.f.path(name), .{ .info = info }));
     try h.p.poll(testing.allocator);
     try h.run();
 }
