@@ -10,15 +10,16 @@ const Rename = @import("panels/rename.zig").Rename;
 const Cue = @import("panels/cue.zig").Cue;
 const Sacd = @import("panels/sacd.zig").Sacd;
 const Convert = @import("panels/convert.zig").Convert;
+const Video = @import("panels/video.zig").Video;
 const Env = @import("panels/env.zig").Env;
 const shared = @import("panels/shared.zig");
 const message = @import("widgets/message.zig");
 const request = @import("../app/request.zig");
 
 /// In sidebar order. Each names a `Workbench` field.
-pub const Tool = enum { cue, sacd, convert, rename };
+pub const Tool = enum { cue, sacd, convert, video, rename };
 
-const labels = [_][]const u8{ "Split Album (CUE)", "Extract SACD", "Convert Audio", "Rename Files" };
+const labels = [_][]const u8{ "Split Album (CUE)", "Extract SACD", "Convert Audio", "Convert Video", "Rename Files" };
 
 const wheel_step = 60;
 
@@ -33,6 +34,7 @@ pub const Workbench = struct {
     cue: Cue,
     sacd: Sacd,
     convert: Convert,
+    video: Video,
     rename: Rename,
     pages: std.EnumArray(Tool, Page) = .initFill(.{}),
     request: ?request.Request = null,
@@ -40,7 +42,7 @@ pub const Workbench = struct {
     quit: bool = false,
 
     pub fn init(gpa: std.mem.Allocator, env: Env) Workbench {
-        return .{ .cue = .init(gpa, env), .sacd = .init(gpa, env), .convert = .init(gpa, env), .rename = .init(gpa, env) };
+        return .{ .cue = .init(gpa, env), .sacd = .init(gpa, env), .convert = .init(gpa, env), .video = .init(gpa, env), .rename = .init(gpa, env) };
     }
 
     pub fn poll(self: *Workbench, gpa: std.mem.Allocator) !void {

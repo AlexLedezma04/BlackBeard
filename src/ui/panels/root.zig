@@ -10,6 +10,7 @@ pub const format_settings = @import("format_settings.zig");
 pub const rename = @import("rename.zig");
 pub const sacd = @import("sacd.zig");
 pub const shared = @import("shared.zig");
+pub const video = @import("video.zig");
 pub const testing = @import("testing.zig");
 
 test {

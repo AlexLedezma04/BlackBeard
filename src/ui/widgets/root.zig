@@ -4,6 +4,7 @@ pub const common = @import("common.zig");
 pub const label = @import("label.zig");
 pub const sidebar = @import("sidebar.zig");
 pub const button = @import("button.zig");
+pub const check_list = @import("check_list.zig");
 pub const checkbox = @import("checkbox.zig");
 pub const text_field = @import("text_field.zig");
 pub const combo = @import("combo.zig");
