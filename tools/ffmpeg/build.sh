@@ -98,11 +98,13 @@ unpack lame
   make install >/dev/null 2>&1
 )
 
-# The AV1 encoder.
+# The AV1 encoder. Its checks only compile, as linking them takes zig minutes
+# when nothing is cached. They would then miss that Windows has no strnlen_s.
 unpack svtav1
 cmake -S "$work/svtav1" -B "$work/svtav1/out" -G Ninja \
   -DCMAKE_SYSTEM_NAME="$cmake_os" -DCMAKE_SYSTEM_PROCESSOR="$arch" -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_C_COMPILER="$cc" -DCMAKE_CXX_COMPILER="$cc" \
+  -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY -DHAVE_STRNLEN_S=OFF \
   -DCMAKE_INSTALL_NAME_TOOL=true -DCMAKE_AR="$work/tools/bb-ar" -DCMAKE_RANLIB="$work/tools/bb-ranlib" \
   -DCMAKE_INSTALL_PREFIX="$deps" -DCMAKE_INSTALL_LIBDIR=lib \
   -DBUILD_SHARED_LIBS=OFF -DBUILD_APPS=OFF -DSVT_AV1_LTO=OFF -DREPRODUCIBLE_BUILDS=ON \
