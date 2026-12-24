@@ -2,14 +2,16 @@ name: CI
 
 on:
   push:
+    branches: ["**"] # release.yml calls this for tags
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
 
 # A new push to the same branch cancels the old run.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -21,13 +23,15 @@ jobs:
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            .cache/helpers
-            .cache/fixtures
-          key: ffmpeg-linux-windows-${{ hashFiles('tools/ffmpeg/**') }}
+          path: .cache/fixtures
+          key: fixtures-${{ hashFiles('tools/ffmpeg/fixtures.txt') }}
+      - uses: ./.github/actions/ffmpeg
+        with:
+          target: linux-x86_64
+      - uses: ./.github/actions/ffmpeg
+        with:
+          target: windows-x86_64
       - run: |
-          tools/ffmpeg/build.sh linux-x86_64
-          tools/ffmpeg/build.sh windows-x86_64
           tools/ffmpeg/smoke.sh .cache/helpers/ffmpeg-*/linux-x86_64/bin
           # A tarball keeps the programs executable.
           tar -czf ffmpeg.tar.gz .cache/helpers .cache/fixtures
@@ -53,10 +57,13 @@ jobs:
           name: ffmpeg
       - if: runner.os != 'macOS'
         run: tar -xzf ffmpeg.tar.gz
-      - run: zig build
-      - run: zig build test --summary all
-      # Builds the Linux and Windows release exes, so one runner is enough.
-      - if: runner.os == 'Linux'
-        run: |
-          zig fmt --check src tests build.zig tools assets
-          zig build size
+      - run: zig build install test --summary all
+
+  # Builds the Linux and Windows release exes, so one runner is enough.
+  size:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+      - run: zig fmt --check src tests build.zig tools assets
+      - run: zig build size

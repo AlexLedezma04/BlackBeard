@@ -11,58 +11,64 @@ permissions:
   contents: read
 
 jobs:
-  # Linux and Windows packages, the sources, and ffmpeg for the mac job.
-  build:
+  test:
+    needs: ffmpeg # so it finds them in the cache
+    uses: ./.github/workflows/ci.yml
+
+  # On Linux for every target: build.sh needs a newer bash than macOS has.
+  ffmpeg:
+    strategy:
+      matrix:
+        target: &targets [linux-x86_64, linux-aarch64, windows-x86_64, windows-aarch64, macos-x86_64, macos-aarch64]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
-      - name: Check the tag
-        if: github.ref_type == 'tag'
-        run: grep -qF ".version = \"${GITHUB_REF_NAME#v}\"" build.zig.zon
-      - run: sudo apt-get update -qq && sudo apt-get install -y -qq squashfs-tools
-      - run: zig build test
-      - name: Package
-        run: |
-          for target in linux-x86_64 linux-aarch64 windows-x86_64 windows-aarch64 sources; do
-            tools/package/package.sh $target
-          done
-          tools/ffmpeg/build.sh macos-x86_64
-          tools/ffmpeg/build.sh macos-aarch64
-          zig build size size-tools
-          # A tarball keeps the programs executable.
-          tar -czf macos-ffmpeg.tar.gz .cache/helpers/*/macos-*
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: packages
-          path: zig-out/packages/*
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+          use-cache: false
+      - uses: ./.github/actions/ffmpeg
         with:
-          name: macos-ffmpeg
-          path: macos-ffmpeg.tar.gz
+          target: ${{ matrix.target }}
 
-  # Needs Apple's SDK, codesign and hdiutil.
-  macos:
-    needs: build
-    runs-on: macos-latest
+  package:
+    needs: ffmpeg
+    strategy:
+      matrix:
+        target: *targets
+    # macOS needs Apple's SDK, codesign and hdiutil.
+    runs-on: ${{ startsWith(matrix.target, 'macos') && 'macos-latest' || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: macos-ffmpeg
-      - run: |
-          tar -xzf macos-ffmpeg.tar.gz
-          tools/package/package.sh macos-x86_64
-          tools/package/package.sh macos-aarch64
+          use-cache: false
+      - uses: ./.github/actions/ffmpeg
+        with:
+          target: ${{ matrix.target }}
+      - if: startsWith(matrix.target, 'linux')
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq squashfs-tools
+      - run: tools/package/package.sh ${{ matrix.target }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: macos
+          name: package-${{ matrix.target }}
+          path: zig-out/packages/*
+
+  sources:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check the tag
+        if: github.ref_type == 'tag'
+        run: grep -qF ".version = \"${GITHUB_REF_NAME#v}\"" build.zig.zon
+      - run: tools/package/package.sh sources
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-sources
           path: zig-out/packages/*
 
   # WiX makes the .msi and runs on Windows.
   msi:
-    needs: build
+    needs: package
     runs-on: windows-latest
     defaults:
       run:
@@ -71,7 +77,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: packages
+          pattern: package-windows-*
+          merge-multiple: true
           path: packages
       - run: dotnet tool install --global wix --version 5.0.2
       - run: |
@@ -81,23 +88,24 @@ jobs:
             version=$(echo "$name" | cut -d- -f2)
             arch=x64; [[ $name == *aarch64 ]] && arch=arm64
             7z x "$zip" > /dev/null
-            wix build tools/package/blackbeard.wxs -arch $arch -d Version=$version -d AppDir="$name" -o "msi/$name.msi"
+            # A full path: WiX starts from the .wxs folder, and only warns (8601) when it finds no files.
+            wix build tools/package/blackbeard.wxs -wx8601 -arch $arch -d Version=$version -d AppDir="$GITHUB_WORKSPACE/$name" -o "msi/$name.msi"
           done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: msi
+          name: package-msi
           path: msi/*.msi
 
   publish:
     if: github.ref_type == 'tag'
-    needs: [build, macos, msi]
+    needs: [test, package, sources, msi]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: "{packages,macos,msi}"
+          pattern: package-*
           merge-multiple: true
           path: dist
       - env:

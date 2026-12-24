@@ -8,6 +8,7 @@ here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
 target="${1:?usage: build.sh <target>}"
 jobs="$(nproc 2>/dev/null || sysctl -n hw.ncpu)"
+size_limit=$((12 * 1024 * 1024))
 
 case "$target" in
   linux-x86_64)    zig_target=x86_64-linux-musl;  os=linux;   arch=x86_64;  host=x86_64-linux-musl ;;
@@ -19,10 +20,10 @@ case "$target" in
   *) echo "unknown target: $target" >&2; exit 2 ;;
 esac
 
-declare -A version url sha
-while read -r name v u s; do
+declare -A version url
+while read -r name v u _; do
   [[ -z "$name" || "$name" == \#* ]] && continue
-  version[$name]=$v; url[$name]=$u; sha[$name]=$s
+  version[$name]=$v; url[$name]=$u
 done < "$here/sources.txt"
 
 out="$root/.cache/helpers/ffmpeg-${version[ffmpeg]}/$target"
@@ -35,15 +36,12 @@ src="$root/.cache/src"
 work="$root/.cache/build/ffmpeg-${version[ffmpeg]}/$target"
 deps="$work/deps"
 rm -rf "$work"
-mkdir -p "$src" "$work" "$deps/include" "$deps/lib"
+mkdir -p "$work" "$deps/include" "$deps/lib"
+"$here/fetch.sh" >/dev/null
 
-# Downloads a source once, checks its hash and unpacks it.
 unpack() {
-  local name=$1 file="$src/$(basename "${url[$1]}")"
-  if [[ ! -f "$file" ]]; then curl -sSfL -o "$file.part" "${url[$name]}" && mv "$file.part" "$file"; fi
-  echo "${sha[$name]}  $file" | sha256sum -c --quiet - || { echo "bad hash: $file" >&2; exit 1; }
-  mkdir -p "$work/$name"
-  tar -xf "$file" -C "$work/$name" --strip-components=1
+  mkdir -p "$work/$1"
+  tar -xf "$src/$(basename "${url[$1]}")" -C "$work/$1" --strip-components=1
 }
 
 # On PATH, so configure writes no folder of ours into the binary. It drops linker
@@ -119,8 +117,11 @@ done < "$here/components.txt"
 )
 
 ext=""; [[ $os == mingw32 ]] && ext=".exe"
+programs=("$work/ffmpeg/ffmpeg$ext" "$work/ffmpeg/ffprobe$ext")
+size=$(cat "${programs[@]}" | wc -c)
+(( size <= size_limit )) || { echo "$target: ffmpeg + ffprobe are $size bytes, over the $size_limit byte limit" >&2; exit 1; }
 mkdir -p "$out/bin" "$out/licenses"
-cp "$work/ffmpeg/ffmpeg$ext" "$work/ffmpeg/ffprobe$ext" "$out/bin/"
+cp "${programs[@]}" "$out/bin/"
 cp "$work/ffmpeg/COPYING.LGPLv2.1" "$out/licenses/ffmpeg-COPYING.LGPLv2.1"
 cp "$work/lame/COPYING" "$out/licenses/lame-COPYING"
 cp "$work/zlib/LICENSE" "$out/licenses/zlib-LICENSE"

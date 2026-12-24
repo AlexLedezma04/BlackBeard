@@ -1,0 +1,16 @@
+name: ffmpeg
+description: Puts our ffmpeg for one target in .cache/helpers. Builds it (on Linux, with Zig) only when it is not cached.
+inputs:
+  target:
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      id: cache
+      with:
+        path: .cache/helpers/*/${{ inputs.target }}
+        key: ffmpeg-${{ inputs.target }}-${{ hashFiles('tools/ffmpeg/*.sh', 'tools/ffmpeg/sources.txt', 'tools/ffmpeg/components.txt') }}
+    - if: steps.cache.outputs.cache-hit != 'true'
+      run: tools/ffmpeg/build.sh ${{ inputs.target }}
+      shell: bash

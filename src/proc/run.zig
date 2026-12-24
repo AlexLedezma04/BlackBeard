@@ -31,18 +31,14 @@ pub fn run(gpa: std.mem.Allocator, io: std.Io, options: Options, out: Output) !T
         .create_no_window = true,
     });
     lowerPriority(child.id.?);
-    // std's kill sends SIGTERM, which a program may ignore.
-    defer {
-        if (@import("builtin").os.tag != .windows) {
-            if (child.id) |pid| _ = std.posix.system.kill(pid, .KILL);
-        }
-        child.kill(io);
-    }
+    defer child.kill(io);
 
     var buffer: std.Io.File.MultiReader.Buffer(2) = undefined;
     var reader: std.Io.File.MultiReader = undefined;
     reader.init(gpa, io, buffer.toStreams(), &.{ child.stdout.?, child.stderr.? });
     defer reader.deinit();
+    // Before `deinit`, which on Windows waits until the program writes or exits.
+    defer if (child.id) |id| forceKill(id);
 
     var lines: [2]Lines = .{ .{}, .{} };
     const deadline = options.timeout.toDeadline(io);
@@ -55,6 +51,17 @@ pub fn run(gpa: std.mem.Allocator, io: std.Io, options: Options, out: Output) !T
     try reader.checkAnyError();
     for (&lines, 0..) |*l, i| try send(l, reader.reader(i), @fromBackingInt(@intCast(i)), out, true);
     return child.wait(io);
+}
+
+/// std's kill sends SIGTERM, which a program may ignore.
+fn forceKill(id: std.process.Child.Id) void {
+    if (builtin.os.tag == .windows) {
+        _ = struct {
+            extern "kernel32" fn TerminateProcess(process: std.os.windows.HANDLE, code: c_uint) callconv(.winapi) c_int;
+        }.TerminateProcess(id, 1);
+    } else {
+        _ = std.posix.system.kill(id, .KILL);
+    }
 }
 
 /// Other programs go first when the machine is busy.

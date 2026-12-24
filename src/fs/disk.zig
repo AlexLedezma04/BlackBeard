@@ -52,7 +52,7 @@ const DarwinStatfs = extern struct {
     blocks: u64,
     bfree: u64,
     bavail: u64,
-    rest: [2048]u8,
+    rest: [2136]u8,
 };
 /// x86_64 macOS keeps the old layout under plain `statfs`.
 const darwin_statfs = @extern(*const fn (path: [*:0]const u8, buf: *DarwinStatfs) callconv(.c) c_int, .{

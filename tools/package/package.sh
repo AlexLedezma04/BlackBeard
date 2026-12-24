@@ -27,12 +27,7 @@ mkdir -p "$out"
 if [[ $target == sources ]]; then
   name="blackbeard-$version-helper-sources"
   mkdir -p "$work/$name"/{ffmpeg,third_party,tools}
-  while read -r lib _ url sha; do
-    [[ -z "$lib" || "$lib" == \#* ]] && continue
-    file=".cache/src/$(basename "$url")"
-    echo "$sha  $file" | sha256sum -c --quiet -
-    cp "$file" "$work/$name/ffmpeg/"
-  done < tools/ffmpeg/sources.txt
+  tools/ffmpeg/fetch.sh | xargs -d '\n' cp -t "$work/$name/ffmpeg/"
   cp -r third_party/sacd-ripper "$work/$name/third_party/"
   cp -r tools/ffmpeg tools/sacd_extract "$work/$name/tools/"
   cp build.zig build.zig.zon "$work/$name/"
@@ -65,7 +60,7 @@ fi
 
 # build.sh needs a newer bash than macOS has; build its ffmpeg on Linux.
 [[ -d ".cache/helpers/ffmpeg-$ffmpeg/$target" ]] || tools/ffmpeg/build.sh "$target"
-zig build helpers
+zig build "helpers-$target"
 zig build --release -Dtarget="$zig_target" --prefix "$work/build"
 
 mkdir -p "$app" "$bin" "$licenses"
@@ -117,6 +112,7 @@ fi
 tarball "$name"
 
 # An AppImage is a runtime with the app's folder as a squashfs behind it.
+mkdir -p .cache/src
 runtime="$root/.cache/src/appimage-runtime-20251108-${target#*-}"
 if [[ ! -f "$runtime" ]]; then
   curl -sSfL -o "$runtime.part" "https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-${target#*-}"
