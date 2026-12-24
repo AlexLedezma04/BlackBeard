@@ -21,8 +21,8 @@ pub fn alert(ui: *Ui, id: Id, title: []const u8, text: []const u8) bool {
     return show(ui, id, title, text, &.{.{ .text = "OK" }}) != null;
 }
 
-/// False = No or Escape; null while it is open.
-pub fn confirm(ui: *Ui, id: Id, title: []const u8, text: []const u8) ?bool {
-    const picked = show(ui, id, title, text, &.{ .{ .text = "No" }, .{ .text = "Yes" } }) orelse return null;
+/// `yes` names what happens. False = Cancel or Escape; null while it is open.
+pub fn confirm(ui: *Ui, id: Id, title: []const u8, text: []const u8, yes: []const u8) ?bool {
+    const picked = show(ui, id, title, text, &.{ .{ .text = "Cancel" }, .{ .text = yes } }) orelse return null;
     return picked == 1;
 }

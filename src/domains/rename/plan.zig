@@ -1,11 +1,10 @@
-//! Batch Rename's rules that need no disk.
+//! The rules of Rename Files that need no disk.
 const std = @import("std");
 const text = @import("../../text/root.zig");
 
 pub const Status = enum {
     pending,
     missing_source,
-    skipped,
     unchanged,
     duplicate_target,
     target_exists,
@@ -14,12 +13,11 @@ pub const Status = enum {
 
     pub fn label(status: Status) []const u8 {
         return switch (status) {
-            .pending => "Pending",
-            .missing_source => "Missing source",
-            .skipped => "Skipped",
-            .unchanged => "Unchanged",
-            .duplicate_target => "Duplicate target",
-            .target_exists => "Target exists",
+            .pending => "Will rename",
+            .missing_source => "File is gone",
+            .unchanged => "No change",
+            .duplicate_target => "Same name twice",
+            .target_exists => "Name is taken",
             .renamed => "Renamed",
             .failed => "Failed",
         };
@@ -31,7 +29,7 @@ pub const Item = struct {
     path: []u8,
     /// Owned.
     new_name: []u8,
-    status: Status = .pending,
+    status: Status = .unchanged,
 
     pub fn init(gpa: std.mem.Allocator, path: []const u8) !Item {
         const owned = try gpa.dupe(u8, path);
@@ -59,32 +57,31 @@ pub const Item = struct {
     }
 };
 
-/// Edits base names only. Returns how many names changed.
-pub fn applyFindReplace(gpa: std.mem.Allocator, items: []Item, find: []const u8, replace: []const u8) !usize {
-    var updated: usize = 0;
+/// The new names `edit` gives, from the current ones. Edits base names only.
+pub fn preview(gpa: std.mem.Allocator, items: []Item, edit: text.rename.Edit) !void {
     for (items) |*item| {
-        const original = item.new_name;
-        if (text.strings.isBlank(original)) continue;
-
-        const base = text.names.baseName(original);
-        const renamed = try text.rename.renameBase(gpa, base, find, replace);
+        const base = text.names.baseName(item.name());
+        const renamed = try text.rename.renameBase(gpa, base, edit);
         defer gpa.free(renamed);
-        const merged = try std.mem.concat(gpa, u8, &.{ renamed, text.names.extension(original) });
-        text.sanitize.sanitizeInPlace(merged[0..renamed.len]);
-        if (std.mem.eql(u8, merged, original)) {
-            gpa.free(merged);
-            continue;
-        }
-        item.setNewName(gpa, merged);
-        item.status = .pending;
-        updated += 1;
+        // An odd name that is not edited stays as it is.
+        if (!std.mem.eql(u8, renamed, base)) text.sanitize.sanitizeInPlace(renamed);
+        item.setNewName(gpa, try std.mem.concat(gpa, u8, &.{ renamed, text.names.extension(item.name()) }));
     }
-    return updated;
+    const dup = try duplicateTargets(gpa, items);
+    defer gpa.free(dup);
+    for (items, dup) |*item, is_dup| item.status = decide(item.*, is_dup) orelse .pending;
+}
+
+/// How many files a run would try to move.
+pub fn countMoves(items: []const Item) usize {
+    var n: usize = 0;
+    for (items) |item| n += @intFromBool(moves(item) and item.status != .duplicate_target);
+    return n;
 }
 
 /// A change of case is a move, also on file systems that ignore case.
 pub fn moves(item: Item) bool {
-    return !text.strings.isBlank(item.new_name) and !std.mem.eql(u8, item.new_name, item.name());
+    return !std.mem.eql(u8, item.new_name, item.name());
 }
 
 /// The caller frees the result.
@@ -105,8 +102,7 @@ pub fn duplicateTargets(gpa: std.mem.Allocator, items: []const Item) ![]bool {
 
 /// Null when only the disk can tell.
 pub fn decide(item: Item, duplicate: bool) ?Status {
-    if (text.strings.isBlank(item.new_name)) return .skipped;
-    if (std.mem.eql(u8, item.new_name, item.name())) return .unchanged;
+    if (!moves(item)) return .unchanged;
     if (duplicate) return .duplicate_target;
     return null;
 }
@@ -128,26 +124,35 @@ fn freeItems(items: []Item) void {
     testing.allocator.free(items);
 }
 
-fn expectFindReplace(names: []const []const u8, find: []const u8, replace: []const u8, want: []const []const u8, want_updated: usize) !void {
+fn expectPreview(names: []const []const u8, edit: text.rename.Edit, want: []const []const u8, moved: usize) !void {
     const items = try makeItems(names);
     defer freeItems(items);
-    try testing.expectEqual(want_updated, try applyFindReplace(testing.allocator, items, find, replace));
+    try preview(testing.allocator, items, edit);
+    try testing.expectEqual(moved, countMoves(items));
     for (items, want) |item, w| try testing.expectEqualStrings(w, item.new_name);
 }
 
-test "Find/Replace: literal, case-sensitive, on the base name only" {
-    try expectFindReplace(&.{ "01 song.flac", "02 song.flac" }, "song", "track", &.{ "01 track.flac", "02 track.flac" }, 2);
-    try expectFindReplace(&.{"a.flac"}, "zzz", "y", &.{"a.flac"}, 0);
-    try expectFindReplace(&.{ "Song.flac", "song.wav" }, "song", "tune", &.{ "Song.flac", "tune.wav" }, 1);
-    try expectFindReplace(&.{"flac.flac"}, "flac", "wav", &.{"wav.flac"}, 1);
-    try expectFindReplace(&.{"a.b.flac"}, ".", "_", &.{"a_b.flac"}, 1);
+test "the preview edits the base name only" {
+    try expectPreview(&.{ "01 song.flac", "02 song.flac" }, .{ .find = "song", .replace = "track" }, &.{ "01 track.flac", "02 track.flac" }, 2);
+    try expectPreview(&.{"a  b.flac"}, .{ .find = "zzz", .replace = "y" }, &.{"a  b.flac"}, 0);
+    try expectPreview(&.{ "Song.flac", "song.wav" }, .{ .find = "song", .replace = "tune" }, &.{ "Song.flac", "tune.wav" }, 1);
+    try expectPreview(&.{ "Song.flac", "song.wav" }, .{ .find = "song", .replace = "tune", .ignore_case = true }, &.{ "tune.flac", "tune.wav" }, 2);
+    try expectPreview(&.{"flac.flac"}, .{ .find = "flac", .replace = "wav" }, &.{"wav.flac"}, 1);
+    try expectPreview(&.{"a.b.flac"}, .{ .find = ".", .replace = "_" }, &.{"a_b.flac"}, 1);
+}
+
+test "a new preview starts from the current names" {
+    const items = try makeItems(&.{"song.flac"});
+    defer freeItems(items);
+    try preview(testing.allocator, items, .{ .find = "s", .replace = "x" });
+    try preview(testing.allocator, items, .{ .find = "so", .replace = "x" });
+    try testing.expectEqualStrings("xng.flac", items[0].new_name);
 }
 
 test "duplicate targets: every item moving onto the same name, in the same folder" {
     const items = try makeItems(&.{ "a1.flac", "a 1.flac", "b.flac", "a.flac" });
     defer freeItems(items);
-    _ = try applyFindReplace(testing.allocator, items, "1", "");
-    const dup = try duplicateTargets(testing.allocator, items);
-    defer testing.allocator.free(dup);
-    try testing.expectEqualSlices(bool, &.{ true, true, false, false }, dup);
+    try preview(testing.allocator, items, .{ .find = "1" });
+    for (items, [_]Status{ .duplicate_target, .duplicate_target, .unchanged, .unchanged }) |item, want| try testing.expectEqual(want, item.status);
+    try testing.expectEqual(@as(usize, 0), countMoves(items));
 }

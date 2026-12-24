@@ -21,4 +21,6 @@ pub const Pick = struct {
 
 pub const Request = union(enum) {
     pick: Pick,
+    /// Shows a folder in the file manager.
+    open_folder: []const u8,
 };

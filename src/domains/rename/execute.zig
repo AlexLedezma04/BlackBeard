@@ -4,7 +4,7 @@ const std = @import("std");
 const plan = @import("plan.zig");
 const fs = @import("../../fs/root.zig");
 
-pub const Summary = struct { renamed: usize = 0, skipped: usize = 0, failed: usize = 0 };
+pub const Summary = struct { renamed: usize = 0, failed: usize = 0 };
 
 /// A failed move is the item's status, not an error.
 pub fn run(gpa: std.mem.Allocator, io: std.Io, items: []plan.Item) !Summary {
@@ -16,7 +16,7 @@ pub fn run(gpa: std.mem.Allocator, io: std.Io, items: []plan.Item) !Summary {
         item.status = try moveItem(gpa, io, item, is_dup);
         switch (item.status) {
             .renamed => summary.renamed += 1,
-            .skipped, .unchanged => summary.skipped += 1,
+            .unchanged => {},
             else => summary.failed += 1,
         }
     }
@@ -74,7 +74,7 @@ test "literal replace: both renamed, contents kept, item names follow" {
     try rename(&items[1], "y.flac");
 
     const summary = try run(testing.allocator, testing.io, items);
-    try testing.expectEqual(Summary{ .renamed = 2, .skipped = 0, .failed = 0 }, summary);
+    try testing.expectEqual(Summary{ .renamed = 2 }, summary);
     try testing.expectEqual(plan.Status.renamed, items[0].status);
     try testing.expectEqual(plan.Status.renamed, items[1].status);
     try testing.expectEqualStrings("x.flac", items[0].name());
@@ -95,7 +95,7 @@ test "duplicate targets fail and leave the files untouched" {
     try testing.expectEqual(plan.Status.duplicate_target, items[0].status);
     try testing.expectEqual(plan.Status.duplicate_target, items[1].status);
     try testing.expectEqual(plan.Status.unchanged, items[2].status);
-    try testing.expectEqual(Summary{ .renamed = 0, .skipped = 1, .failed = 2 }, summary);
+    try testing.expectEqual(Summary{ .failed = 2 }, summary);
     try f.expectNames(&.{ "a 1.flac", "a1.flac", "b.flac" });
 }
 

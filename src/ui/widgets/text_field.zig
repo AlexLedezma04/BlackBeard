@@ -158,6 +158,7 @@ pub fn field(ui: *Ui, gpa: std.mem.Allocator, state: *TextField, r: Rect) !bool 
     const origin = r.x + theme.metrics.field_pad_x;
     const view_w = @max(0, r.w - 2 * theme.metrics.field_pad_x);
 
+    ui.tabStop(w, r);
     if (ui.press(w, r, true)) {
         const pos = caretAt(canvas, ed, ui.input.mouse[0] - origin + state.scroll);
         state.double = ui.input.clicks >= 2;

@@ -1,4 +1,4 @@
-//! The "Set Filename Pattern" dialog.
+//! The "File names" dialog.
 const std = @import("std");
 const theme = @import("../theme.zig");
 const canvas_zig = @import("../canvas.zig");
@@ -9,6 +9,7 @@ const dialog = @import("dialog.zig");
 const label = @import("label.zig");
 const text_field = @import("text_field.zig");
 const Ui = @import("../context.zig").Ui;
+const Pattern = @import("../../domains/cue/patterns.zig").Pattern;
 const Canvas = canvas_zig.Canvas;
 const Rect = canvas_zig.Rect;
 
@@ -17,13 +18,15 @@ const group_gap = dialog.gap;
 const button_gap = 8;
 const list_h = 160;
 const row_pad = 4;
+const save_text = "Save as preset\u{2026}";
+const delete_text = "Delete preset";
 
 /// `preset_changed` is the only one that does not close the dialog.
 pub const Action = enum { cancel, apply, save, delete, preset_changed };
 
 pub const PatternDialog = struct {
     preset: combo.Combo = .{},
-    pattern: text_field.TextField = .{ .placeholder = "{track:02d} - {artist} - {title}" },
+    pattern: text_field.TextField = .{ .placeholder = "{track:02d} - {title}" },
 
     pub fn deinit(self: *PatternDialog, gpa: std.mem.Allocator) void {
         self.pattern.editor.deinit(gpa);
@@ -36,11 +39,12 @@ pub fn patternDialog(
     gpa: std.mem.Allocator,
     state: *PatternDialog,
     presets: []const []const u8,
+    tokens: []const Pattern,
     preview: []const []const u8,
     can_delete: bool,
 ) !?Action {
     const c = ui.canvas;
-    const f = dialog.begin(ui, Ui.id(state), "Set Filename Pattern", width, contentHeight(c));
+    const f = dialog.begin(ui, Ui.id(state), "File names", width, contentHeight(c));
     defer dialog.end(ui);
 
     const ctrl = common.controlHeight(c);
@@ -52,12 +56,22 @@ pub fn patternDialog(
 
     const pattern_r = dialog.formRow(ui, f.content, &y, "Pattern", ctrl);
     _ = try text_field.field(ui, gpa, &state.pattern, pattern_r);
+    var x = f.content.x;
+    for (tokens, 0..) |t, i| {
+        const w = button.size(c, t.name)[0];
+        if (button.button(ui, Ui.child(Ui.child(f.id, 3), i), .{ .x = x, .y = y, .w = w, .h = ctrl }, t.name, .secondary, true)) {
+            try state.pattern.editor.insert(gpa, t.pattern);
+            ui.takeFocus(Ui.id(&state.pattern));
+        }
+        x += w + button_gap;
+    }
+    y += ctrl + group_gap;
 
-    const save_w = button.size(c, "Save This Pattern As...")[0];
+    const save_w = button.size(c, save_text)[0];
     const save_r: Rect = .{ .x = f.content.x, .y = y, .w = save_w, .h = ctrl };
-    const delete_r: Rect = .{ .x = save_r.x + save_r.w + button_gap, .y = y, .w = button.size(c, "Delete Preset")[0], .h = ctrl };
-    if (button.button(ui, Ui.child(f.id, 1), save_r, "Save This Pattern As...", .secondary, true)) action = .save;
-    if (button.button(ui, Ui.child(f.id, 2), delete_r, "Delete Preset", .secondary, can_delete)) action = .delete;
+    const delete_r: Rect = .{ .x = save_r.x + save_r.w + button_gap, .y = y, .w = button.size(c, delete_text)[0], .h = ctrl };
+    if (button.button(ui, Ui.child(f.id, 1), save_r, save_text, .secondary, true)) action = .save;
+    if (button.button(ui, Ui.child(f.id, 2), delete_r, delete_text, .secondary, can_delete)) action = .delete;
     y += ctrl + group_gap;
 
     const list_r = dialog.formRow(ui, f.content, &y, "Preview (first 5 tracks)", list_h);
@@ -73,7 +87,7 @@ fn contentHeight(c: Canvas) f32 {
     const ctrl = common.controlHeight(c);
     return dialog.formHeight(c, ctrl) + group_gap + // preset
         dialog.formHeight(c, ctrl) + group_gap + // pattern
-        ctrl + group_gap + // buttons
+        2 * (ctrl + group_gap) + // tokens, preset buttons
         dialog.formHeight(c, list_h);
 }
 

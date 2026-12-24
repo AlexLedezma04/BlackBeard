@@ -1,4 +1,4 @@
-//! Converts extracted files next to where they are, with the Audio Formatter's
+//! Converts extracted files next to where they are, with the Convert Audio's
 //! service. The extracted files stay.
 const std = @import("std");
 const names = @import("../../text/names.zig");

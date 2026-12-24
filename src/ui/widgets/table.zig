@@ -1,9 +1,11 @@
 //! A table that asks its `Source` only for the rows on screen. A double click
-//! edits an editable cell.
+//! edits an editable cell; Escape is the only way out that does not keep the text.
 const std = @import("std");
 const theme = @import("../theme.zig");
 const canvas_zig = @import("../canvas.zig");
 const common = @import("common.zig");
+const label = @import("label.zig");
+const progress = @import("progress.zig");
 const text_field = @import("text_field.zig");
 const scrollbar = @import("scrollbar.zig");
 const Ui = @import("../context.zig").Ui;
@@ -20,8 +22,8 @@ pub const Column = struct {
     base: f32 = 0,
 };
 
-/// A null color is the default text color.
-pub const Cell = struct { text: []const u8, color: ?theme.Color = null };
+/// A null color is the default text color. `progress` (0..1) draws a bar under the text.
+pub const Cell = struct { text: []const u8, color: ?theme.Color = null, progress: ?f32 = null };
 
 pub const Source = struct { ctx: *anyopaque, rows: usize, cell: *const fn (ctx: *anyopaque, row: usize, col: usize) Cell };
 
@@ -55,6 +57,7 @@ const row_pad = 10;
 const head_extra = 4;
 const cell_pad = 8;
 const wheel_rows = 3;
+const bar_gap = 4;
 /// A press this close to a column's right edge starts a resize.
 const grab_w = 4;
 
@@ -98,18 +101,21 @@ pub fn table(ui: *Ui, gpa: std.mem.Allocator, state: *Table, r: Rect, src: Sourc
     const last = src.rows -| 1;
     state.anchor = @min(state.anchor, last);
     state.cursor = @min(state.cursor, last);
-    if (state.editing) |ed| {
-        if (ed.row >= src.rows or !ui.focused(editor_id)) state.editing = null;
-    }
+    var result: ?Edit = null;
     const lay = layout(canvas, r, src.rows);
     clampScroll(state, lay);
+    if (state.editing) |ed| {
+        const cell = cellRect(lay, state, ed.row, ed.col);
+        const visible = cell.y >= lay.body.y and cell.y + cell.h <= lay.body.y + lay.body.h;
+        const left = !ui.focused(editor_id) or (ui.input.pressed and !cell.contains(ui.input.mouse));
+        if (ed.row >= src.rows) state.editing = null else if (left or !visible) result = commit(state);
+    }
     if (state.fill and lay.body.w != state.fitted_w) {
         fit(state.columns, lay.body.w);
         state.fitted_w = lay.body.w;
     }
 
     canvas.box(r, theme.bg_secondary, theme.border, theme.metrics.border);
-    var result: ?Edit = null;
 
     // The page gets the wheel when all rows fit.
     if (lay.bar) |bar| {
@@ -138,11 +144,12 @@ pub fn table(ui: *Ui, gpa: std.mem.Allocator, state: *Table, r: Rect, src: Sourc
         }
     }
 
+    if (src.rows > 0) ui.tabStop(tid, r);
     if (ui.press(tid, lay.body, true)) {
         const row = rowAt(lay, state.scroll.offset, ui.input.mouse[1]);
         if (row < src.rows) {
             pick(state, row, if (ui.input.ctrl) .toggle else if (ui.input.shift) .extend else .only);
-            if (ui.input.clicks >= 2) try startEdit(ui, gpa, state, src, lay, row, ui.input.mouse[0]);
+            if (ui.input.clicks >= 2 and result == null) try startEdit(ui, gpa, state, src, lay, row, ui.input.mouse[0]);
         } else {
             state.selected.unsetAll();
         }
@@ -175,26 +182,24 @@ pub fn table(ui: *Ui, gpa: std.mem.Allocator, state: *Table, r: Rect, src: Sourc
 
     // The editor takes this frame's typing first, so Enter commits all of it.
     if (state.editing) |ed| {
-        const cell = cellRect(lay, state, ed.row, ed.col);
-        if (cell.y >= lay.body.y and cell.y + cell.h <= lay.body.y + lay.body.h) {
-            _ = try text_field.field(ui, gpa, &state.editor, cell);
-            for (ui.keys()) |k| switch (k.key) {
-                .enter => {
-                    result = .{ .row = ed.row, .col = ed.col, .text = state.editor.editor.text.items };
-                    state.editing = null;
-                    break;
-                },
-                .escape => {
-                    state.editing = null;
-                    break;
-                },
-                else => {},
-            };
-        } else state.editing = null;
+        _ = try text_field.field(ui, gpa, &state.editor, cellRect(lay, state, ed.row, ed.col));
+        if (ui.takeKey(.enter)) result = commit(state) else if (ui.takeKey(.escape)) state.editing = null;
         if (state.editing == null) ui.takeFocus(tid);
     }
+    ui.focusRing(tid, r);
 
     return result;
+}
+
+fn commit(state: *Table) Edit {
+    const ed = state.editing.?;
+    state.editing = null;
+    return .{ .row = ed.row, .col = ed.col, .text = state.editor.editor.text.items };
+}
+
+/// True when Delete was pressed on the table. Call it after `table`.
+pub fn deletePressed(ui: *Ui, state: *const Table) bool {
+    return state.editing == null and ui.focused(Ui.id(state)) and ui.takeKey(.delete);
 }
 
 fn drawRow(ui: *Ui, src: Source, state: *const Table, lay: Layout, row: usize) void {
@@ -217,8 +222,13 @@ fn drawRow(ui: *Ui, src: Source, state: *const Table, lay: Layout, row: usize) v
         const cell_r: Rect = .{ .x = left, .y = y, .w = col.width, .h = lay.row_h };
         canvas.clip(Rect.intersect(cell_r, body));
         const cell = src.cell(src.ctx, row, c);
-        const color = cell.color orelse if (selected) theme.white else theme.text_primary;
-        canvas.text(left + cell_pad, common.textY(canvas, cell_r, .body), cell.text, .body, color);
+        // Coloured text cannot be read on the selection.
+        const color = if (selected) theme.white else cell.color orelse theme.text_primary;
+        const text_r: Rect = .{ .x = cell_r.x + cell_pad, .y = y, .w = @max(0, col.width - 2 * cell_pad), .h = lay.row_h };
+        if (cell.progress) |f| {
+            progress.bar(ui, .{ .x = text_r.x, .y = y + bar_gap, .w = text_r.w, .h = lay.row_h - 2 * bar_gap }, f);
+            canvas.text(text_r.x + (text_r.w - canvas.measure(cell.text, .label)) / 2, common.textY(canvas, cell_r, .label), cell.text, .label, theme.white);
+        } else if (label.fitted(canvas, text_r, cell.text, .body, color) and ui.hover(Rect.intersect(cell_r, body))) ui.tip = cell.text;
         left += col.width;
     }
 }
@@ -345,7 +355,7 @@ const Rows = struct {
     fn cell(ctx: *anyopaque, row: usize, col: usize) Cell {
         const self: *Rows = @ptrCast(@alignCast(ctx));
         self.calls += 1;
-        if (col == 1) return .{ .text = "v", .color = if (self.status_row == row) theme.status_error else null };
+        if (col == 1) return .{ .text = "v", .color = if (self.status_row == row) theme.status_failed else null };
         return .{ .text = if (row < names.len) names[row] else "many" };
     }
 };
@@ -449,6 +459,32 @@ test "a double click edits an editable cell; enter returns the typed text" {
     try testing.expectEqual(@as(usize, 1), edit.row);
     try testing.expectEqual(@as(usize, 1), edit.col);
     try testing.expectEqualStrings("xyz", edit.text);
+    try testing.expect(state.editing == null);
+}
+
+test "clicking elsewhere keeps the typed text; Escape does not" {
+    const gpa = testing.allocator;
+    var rec: Recorder = .{ .allocator = gpa };
+    defer rec.deinit();
+    var ui: Ui = .{ .canvas = rec.canvas() };
+    var cols = testColumns();
+    var state: Table = .{ .columns = &cols };
+    defer state.deinit(gpa);
+    var rows: Rows = .{ .count = 20 };
+
+    try click(&ui, &rec, gpa, &state, rows.source(), rowPoint(1, value_x), .{ .clicks = 2 });
+    ui.input.addText("xyz");
+    try testing.expectEqual(null, try frame(&ui, &rec, gpa, &state, rows.source()));
+    ui.input.mouse = .{ 800, 800 };
+    ui.input.pressed = true;
+    const edit = (try frame(&ui, &rec, gpa, &state, rows.source())).?;
+    try testing.expectEqual(@as(usize, 1), edit.row);
+    try testing.expectEqualStrings("xyz", edit.text);
+
+    try click(&ui, &rec, gpa, &state, rows.source(), rowPoint(1, value_x), .{ .clicks = 2 });
+    ui.input.addText("no");
+    ui.input.addKey(.{ .key = .escape });
+    try testing.expectEqual(null, try frame(&ui, &rec, gpa, &state, rows.source()));
     try testing.expect(state.editing == null);
 }
 

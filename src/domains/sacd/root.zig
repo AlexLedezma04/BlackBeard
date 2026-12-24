@@ -1,4 +1,4 @@
-//! SACD Extractor.
+//! Extract SACD.
 
 pub const convert = @import("convert.zig");
 pub const extract = @import("extract.zig");

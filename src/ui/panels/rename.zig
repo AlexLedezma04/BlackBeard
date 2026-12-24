@@ -1,183 +1,172 @@
-//! The Batch Rename panel.
+//! The Rename Files panel. The new names follow the typing.
 const std = @import("std");
 const theme = @import("../theme.zig");
-const canvas_zig = @import("../canvas.zig");
-const Rect = canvas_zig.Rect;
+const Rect = @import("../canvas.zig").Rect;
 const Ui = @import("../context.zig").Ui;
 const common = @import("../widgets/common.zig");
 const label = @import("../widgets/label.zig");
-const button = @import("../widgets/button.zig");
+const checkbox = @import("../widgets/checkbox.zig");
 const text_field = @import("../widgets/text_field.zig");
 const table_zig = @import("../widgets/table.zig");
-const message = @import("../widgets/message.zig");
+const Env = @import("env.zig").Env;
 const shared = @import("shared.zig");
 const request = @import("../../app/request.zig");
 const rename = @import("../../domains/rename/root.zig");
-const fs = @import("../../fs/root.zig");
-const strings = @import("../../text/strings.zig");
 
-const browse_tag = 1;
+const add_tag = 1;
 const all_files = [_]request.Filter{.{ .name = "All Files", .pattern = "*" }};
 
-const placeholder = "No files loaded. Add files to start renaming.";
-const table_min_h = 220;
-const start_w = 180;
-const bottom_gap = 20;
+const table_min_h = 160;
+const ignore_text = "Ignore case";
 
-const Action = enum { apply, browse, remove, clear, start };
+const Action = enum { add, remove, clear, start, drop_zone };
 const buttons = shared.Buttons(Action);
-
-const Modal = enum { confirm_clear, confirm_start };
 
 pub const Rename = struct {
     io: std.Io,
     queue: rename.queue.Queue = .{},
     find: text_field.TextField = .{ .placeholder = "Text to find" },
     replace: text_field.TextField = .{ .placeholder = "Leave empty to remove" },
+    ignore_case: bool = false,
     columns: [4]table_zig.Column = .{
-        .{ .title = "Current Name", .width = 260, .min_width = 180 },
-        .{ .title = "New Name", .width = 260, .min_width = 180 },
-        .{ .title = "Folder", .width = 340, .min_width = 220 },
-        .{ .title = "Status", .width = 120, .min_width = 100 },
+        .{ .title = "Current name", .width = 260, .min_width = 150 },
+        .{ .title = "New name", .width = 260, .min_width = 150 },
+        .{ .title = "Folder", .width = 240, .min_width = 120 },
+        .{ .title = "Status", .width = 130, .min_width = 120 },
     },
     table: table_zig.Table = .{ .columns = &.{}, .fill = true },
-    alerts: shared.Alerts = .{},
-    modal: ?Modal = null,
+    notice: shared.Notice = .{},
     request: ?request.Request = null,
-    count_buf: [32]u8 = undefined,
+    frame_arena: std.heap.ArenaAllocator,
+
+    pub fn init(gpa: std.mem.Allocator, env: Env) Rename {
+        return .{ .io = env.io, .frame_arena = .init(gpa) };
+    }
 
     pub fn deinit(self: *Rename, gpa: std.mem.Allocator) void {
         self.queue.deinit(gpa);
-        self.alerts.deinit(gpa);
+        self.notice.deinit(gpa);
         self.table.deinit(gpa);
         self.find.editor.deinit(gpa);
         self.replace.editor.deinit(gpa);
+        self.frame_arena.deinit();
     }
 
-    /// A drop keeps only regular files; a pick adds all.
-    pub fn receive(self: *Rename, gpa: std.mem.Allocator, tag: u32, paths: []const []const u8) !void {
-        if (tag == browse_tag) return self.add(gpa, paths);
-        if (tag != request.dropped) return;
-        var files: std.ArrayList([]const u8) = .empty;
-        defer files.deinit(gpa);
-        for (paths) |p| if (fs.isFile(self.io, p)) try files.append(gpa, p);
-        if (files.items.len == 0) return self.alerts.say(gpa, "No files", "No valid files were detected.", .{});
-        try self.add(gpa, files.items);
+    /// Renaming is over within a frame.
+    pub fn busy(_: *const Rename) bool {
+        return false;
     }
 
-    fn add(self: *Rename, gpa: std.mem.Allocator, paths: []const []const u8) !void {
-        const skipped = try self.queue.add(gpa, self.io, paths);
-        if (skipped > 0) try self.alerts.say(gpa, "Skipped files", "{d} file(s) skipped (invalid or duplicate).", .{skipped});
+    pub fn poll(_: *Rename, _: std.mem.Allocator) !void {}
+
+    pub fn receive(self: *Rename, gpa: std.mem.Allocator, _: u32, paths: []const []const u8) !void {
+        if (paths.len == 0) return;
+        var skipped: std.ArrayList([]const u8) = .empty;
+        defer skipped.deinit(gpa);
+        for (paths) |p| if (!try self.queue.add(gpa, self.io, p)) try skipped.append(gpa, p);
+        try self.notice.skipped(gpa, skipped.items, "not a file, or already in the list");
+        try self.preview(gpa);
     }
 
-    /// Returns the page's height, which can be more than `area` has.
-    pub fn frame(self: *Rename, ui: *Ui, gpa: std.mem.Allocator, area: Rect) !f32 {
+    fn preview(self: *Rename, gpa: std.mem.Allocator) !void {
+        try rename.plan.preview(gpa, self.queue.items.items, .{
+            .find = self.find.editor.text.items,
+            .replace = self.replace.editor.text.items,
+            .ignore_case = self.ignore_case,
+        });
+    }
+
+    /// Returns where it ends, which can be below `r`.
+    pub fn body(self: *Rename, ui: *Ui, gpa: std.mem.Allocator, r: Rect) !f32 {
+        _ = self.frame_arena.reset(.retain_capacity);
         const c = ui.canvas;
-        const has_files = self.queue.items.items.len > 0;
         const ctl_h = common.controlHeight(c);
-        const x = area.x + theme.metrics.page_pad_x;
-        const w = @max(0, area.w - 2 * theme.metrics.page_pad_x);
-        var y = area.y + theme.metrics.page_pad_y;
-
-        shared.heading(ui, x, &y, w, "Batch Rename", "Rename multiple files in place using find and replace.");
-
-        const head = "Rename Queue";
-        const head_h = c.lineHeight(.section);
-        label.label(ui, .{ .x = x, .y = y, .w = w, .h = head_h }, head, .section, theme.text_primary);
         const n = self.queue.items.items.len;
-        const count = std.fmt.bufPrint(&self.count_buf, "{d} {s}", .{ n, if (n == 1) "file" else "files" }) catch unreachable;
-        const count_x = x + c.measure(head, .section) + 12;
-        const count_r: Rect = .{ .x = count_x, .y = y, .w = @max(0, x + w - count_x), .h = head_h };
-        c.text(count_x, common.textY(c, count_r, .body), count, .body, theme.text_count);
-        y += head_h + 12;
+        var y = r.y;
 
-        const bar: Rect = .{ .x = x, .y = y, .w = w, .h = ctl_h + 16 };
-        c.fillRect(bar, theme.border);
-        c.fillRect(.{ .x = bar.x + 1, .y = bar.y + 1, .w = @max(0, bar.w - 2), .h = bar.h - 1 }, theme.bg_tertiary);
-        if (try self.toolbar(ui, gpa, bar, has_files)) try self.apply(gpa);
-        y += bar.h + 12;
+        shared.heading(ui, r, &y, "Rename Files", "Find and replace text in the names of many files at once.");
 
-        const below = 12 + ctl_h + 28 + ctl_h + bottom_gap + theme.metrics.page_pad_y;
-        const table_r: Rect = .{ .x = x, .y = y, .w = w, .h = @max(table_min_h, area.y + area.h - below - y) };
-        self.table.columns = &self.columns;
-        _ = try table_zig.table(ui, gpa, &self.table, table_r, .{ .ctx = self, .rows = n, .cell = cell });
-        if (!has_files) shared.placeholder(ui, table_r, placeholder);
-        y += table_r.h + 12;
-
-        var bx = x;
-        if (buttons.push(ui, self, .browse, &bx, y, "Browse...", .primary, true)) {
-            self.request = .{ .pick = .{ .tag = browse_tag, .many = true, .filters = &all_files } };
+        var bx = r.x;
+        if (buttons.push(ui, self, .add, &bx, y, "Add files\u{2026}", true)) self.pickFiles();
+        if (buttons.push(ui, self, .remove, &bx, y, "Remove", self.table.selected.count() > 0)) try self.removeSelected(gpa);
+        if (buttons.push(ui, self, .clear, &bx, y, "Clear list", n > 0)) {
+            self.queue.clear(gpa);
+            self.table.selected.unsetAll();
+            self.notice.clear();
         }
-        bx += 12 - 8;
-        if (buttons.push(ui, self, .remove, &bx, y, "Remove Selected", .secondary, has_files)) self.removeSelected(gpa);
-        y += ctl_h + 28;
+        if (n > 0) shared.rightLabel(ui, .{ .x = r.x, .y = y, .w = r.w, .h = ctl_h }, self.print("{d} {s}", .{ n, shared.plural(n, "file", "files") }));
+        y += ctl_h + 12;
 
-        const clear_w = button.size(c, "Clear All")[0];
-        const run_w = @max(start_w, button.size(c, "Start Rename")[0]);
-        const ax = x + (w - (clear_w + 16 + run_w)) / 2;
-        if (buttons.act(ui, self, .clear, .{ .x = ax, .y = y, .w = clear_w, .h = ctl_h }, "Clear All", .secondary, has_files)) {
-            self.modal = .confirm_clear;
+        if (try self.fields(ui, gpa, .{ .x = r.x, .y = y, .w = r.w, .h = ctl_h })) {
+            self.notice.clear();
+            try self.preview(gpa);
         }
-        if (buttons.act(ui, self, .start, .{ .x = ax + clear_w + 16, .y = y, .w = run_w, .h = ctl_h }, "Start Rename", .primary, has_files)) {
-            self.modal = .confirm_start;
-        }
+        y += ctl_h + 12;
 
-        if (self.modal) |m| try self.showModal(ui, gpa, m);
-        self.alerts.show(ui, gpa);
-        return y + ctl_h + theme.metrics.page_pad_y - area.y;
+        const table_r: Rect = .{ .x = r.x, .y = y, .w = r.w, .h = @max(table_min_h, r.y + r.h - y) };
+        if (n == 0) {
+            if (shared.dropZone(ui, buttons.id(self, .drop_zone), table_r, "Drop files here, or click to add them")) self.pickFiles();
+        } else {
+            self.table.columns = &self.columns;
+            _ = try table_zig.table(ui, gpa, &self.table, table_r, .{ .ctx = self, .rows = n, .cell = cell });
+            if (table_zig.deletePressed(ui, &self.table)) try self.removeSelected(gpa);
+        }
+        return y + table_r.h;
     }
 
-    fn toolbar(self: *Rename, ui: *Ui, gpa: std.mem.Allocator, bar: Rect, enabled: bool) !bool {
+    /// True when the new names must follow a change.
+    fn fields(self: *Rename, ui: *Ui, gpa: std.mem.Allocator, r: Rect) !bool {
         const c = ui.canvas;
-        const h = common.controlHeight(c);
-        const y = bar.y + 8;
-        const find_w = c.measure("Find:", .label);
-        const replace_w = c.measure("Replace:", .label);
-        const apply_w = button.size(c, "Apply")[0];
-        const field_w = @max(0, (bar.w - 24 - find_w - replace_w - apply_w - 4 * 8) / 2);
+        const find = "Find";
+        const replace = "Replace with";
+        const find_w = c.measure(find, .label);
+        const replace_w = c.measure(replace, .label);
+        const cs = checkbox.size(c, ignore_text);
+        const field_w = @max(0, (r.w - find_w - replace_w - cs[0] - 2 * 8 - 2 * 16) / 2);
 
-        var fx = bar.x + 12;
-        label.label(ui, .{ .x = fx, .y = y, .w = find_w, .h = h }, "Find:", .label, theme.text_primary);
-        fx += find_w + 8;
-        _ = try text_field.field(ui, gpa, &self.find, .{ .x = fx, .y = y, .w = field_w, .h = h });
-        fx += field_w + 8;
-        label.label(ui, .{ .x = fx, .y = y, .w = replace_w, .h = h }, "Replace:", .label, theme.text_primary);
-        fx += replace_w + 8;
-        _ = try text_field.field(ui, gpa, &self.replace, .{ .x = fx, .y = y, .w = field_w, .h = h });
-        fx += field_w + 8;
-        return buttons.push(ui, self, .apply, &fx, y, "Apply", .primary, enabled);
+        var x = r.x;
+        label.label(ui, .{ .x = x, .y = r.y, .w = find_w, .h = r.h }, find, .label, theme.text_primary);
+        x += find_w + 8;
+        var changed = try text_field.field(ui, gpa, &self.find, .{ .x = x, .y = r.y, .w = field_w, .h = r.h });
+        x += field_w + 16;
+        label.label(ui, .{ .x = x, .y = r.y, .w = replace_w, .h = r.h }, replace, .label, theme.text_primary);
+        x += replace_w + 8;
+        changed = try text_field.field(ui, gpa, &self.replace, .{ .x = x, .y = r.y, .w = field_w, .h = r.h }) or changed;
+        x += field_w + 16;
+        return checkbox.checkbox(ui, Ui.id(&self.ignore_case), .{ .x = x, .y = r.y + (r.h - cs[1]) / 2, .w = cs[0], .h = cs[1] }, &self.ignore_case, ignore_text) or changed;
     }
 
-    fn apply(self: *Rename, gpa: std.mem.Allocator) !void {
-        const find = self.find.editor.text.items;
-        if (strings.isBlank(find)) return self.alerts.say(gpa, "Find text required", "Enter text to find.", .{});
-        const n = try self.queue.findReplace(gpa, find, self.replace.editor.text.items);
-        try self.alerts.say(gpa, "Batch Rename", "Updated {d} file name(s).", .{n});
+    pub fn footer(self: *Rename, ui: *Ui, gpa: std.mem.Allocator, r: Rect) !void {
+        const items = self.queue.items.items;
+        const n = rename.plan.countMoves(items);
+        var left = r;
+        const text = if (n == 0) "Rename" else self.print("Rename {d} {s}", .{ n, shared.plural(n, "file", "files") });
+        if (buttons.pullOne(ui, self, .start, &left, text, .primary, n > 0)) try self.start(gpa);
+        self.notice.frame(ui, left, self.notice.shown());
     }
 
-    fn removeSelected(self: *Rename, gpa: std.mem.Allocator) void {
+    pub fn dialogs(self: *Rename, ui: *Ui, _: std.mem.Allocator) !void {
+        self.notice.dialog(ui, self.notice.shown());
+    }
+
+    fn start(self: *Rename, gpa: std.mem.Allocator) !void {
+        const s = try rename.execute.run(gpa, self.io, self.queue.items.items);
+        try self.notice.say(gpa, if (s.failed > 0) .failed else .done, "Renamed {d} {s}.", .{ s.renamed, shared.plural(s.renamed, "file", "files") });
+        if (s.failed > 0) try self.notice.text.print(gpa, " {d} could not be renamed: see Status.", .{s.failed});
+    }
+
+    fn pickFiles(self: *Rename) void {
+        self.request = .{ .pick = .{ .tag = add_tag, .many = true, .filters = &all_files } };
+    }
+
+    fn removeSelected(self: *Rename, gpa: std.mem.Allocator) !void {
         self.queue.remove(gpa, self.table.selected);
         self.table.selected.unsetAll();
+        try self.preview(gpa);
     }
 
-    fn showModal(self: *Rename, ui: *Ui, gpa: std.mem.Allocator, m: Modal) !void {
-        const id = Ui.id(&self.modal);
-        switch (m) {
-            .confirm_clear => {
-                const yes = message.confirm(ui, id, "Clear All", "Clear all loaded files?") orelse return;
-                self.modal = null;
-                if (!yes) return;
-                self.queue.clear(gpa);
-                self.table.selected.unsetAll();
-            },
-            .confirm_start => {
-                const yes = message.confirm(ui, id, "Start Rename", "Rename files on disk now?") orelse return;
-                self.modal = null;
-                if (!yes) return;
-                const s = try rename.execute.run(gpa, self.io, self.queue.items.items);
-                try self.alerts.say(gpa, "Batch Rename", "Rename finished\n\nRenamed: {d}\nSkipped: {d}\nFailed: {d}", .{ s.renamed, s.skipped, s.failed });
-            },
-        }
+    fn print(self: *Rename, comptime fmt: []const u8, args: anytype) []const u8 {
+        return std.fmt.allocPrint(self.frame_arena.allocator(), fmt, args) catch "";
     }
 
     fn cell(ctx: *anyopaque, row: usize, col: usize) table_zig.Cell {
@@ -192,12 +181,12 @@ pub const Rename = struct {
     }
 };
 
-pub fn statusColor(status: rename.plan.Status) theme.Color {
+fn statusColor(status: rename.plan.Status) theme.Color {
     return switch (status) {
         .renamed => theme.status_done,
         .failed, .missing_source, .target_exists, .duplicate_target => theme.status_failed,
-        .unchanged, .skipped => theme.status_warning,
-        .pending => theme.status_pending,
+        .unchanged => theme.text_muted,
+        .pending => theme.status_info,
     };
 }
 
@@ -206,47 +195,46 @@ const testing = std.testing;
 const Harness = @import("testing.zig").Harness(Rename);
 
 fn open(h: *Harness, files: []const []const u8) !void {
-    h.init(try .init(files), .{ .io = testing.io });
+    h.init(try .init(files), .init(testing.allocator, .{ .io = testing.io }));
 }
 
-test "Start Rename asks, renames on disk, and shows the summary" {
+fn typeIn(h: *Harness, field: *text_field.TextField, s: []const u8) !void {
+    h.ui.takeFocus(Ui.id(field));
+    h.ui.input.addText(s);
+    try h.run();
+    try h.run();
+}
+
+test "typing previews the names, and the button renames on disk" {
     var h: Harness = undefined;
     try open(&h, &.{ "01 song.flac", "02 song.flac", "x.flac" });
     defer h.deinit();
     try h.give(request.dropped, &.{ "01 song.flac", "02 song.flac", "x.flac" });
-    try h.p.find.editor.set(testing.allocator, "song");
-    try h.p.replace.editor.set(testing.allocator, "track");
-    try h.click("Apply");
-    try h.click("OK");
+    try typeIn(&h, &h.p.find, "SONG");
+    try typeIn(&h, &h.p.replace, "track");
+    try testing.expect(h.drawn("Rename"));
+    try h.click(ignore_text);
+    try testing.expect(h.drawn("01 track.flac"));
+    try testing.expect(h.drawn("Will rename"));
+    try testing.expect(h.drawn("No change"));
 
-    try h.click("Start Rename");
-    try testing.expect(h.drawn("Rename files on disk now?"));
-    try h.click("Yes");
+    try h.click("Rename 2 files");
     try h.f.expectNames(&.{ "01 track.flac", "02 track.flac", "x.flac" });
-    try testing.expect(h.drawn("Renamed: 2"));
-    try testing.expect(h.drawn("Skipped: 1"));
-    try testing.expect(h.drawn("Failed: 0"));
-
-    var renamed: usize = 0;
-    for (h.rec.texts.items) |t| {
-        if (std.mem.eql(u8, t.text, "Renamed") and std.meta.eql(t.color, theme.status_done)) renamed += 1;
-    }
-    try testing.expectEqual(@as(usize, 2), renamed);
+    try testing.expect(h.drawn("Renamed 2 files."));
+    try testing.expect(h.drawn("Renamed"));
+    try testing.expect(h.drawn("Rename"));
 }
 
-test "answering No changes nothing" {
+test "Delete removes the selected file from the list only" {
     var h: Harness = undefined;
     try open(&h, &.{ "a.flac", "b.flac" });
     defer h.deinit();
     try h.give(request.dropped, &.{ "a.flac", "b.flac" });
-
-    try h.click("Clear All");
-    try testing.expect(h.drawn("Clear all loaded files?"));
-    try h.click("No");
-    try testing.expectEqual(@as(usize, 2), h.p.queue.items.items.len);
-
-    try h.click("Clear All");
-    try h.click("Yes");
-    try testing.expectEqual(@as(usize, 0), h.p.queue.items.items.len);
-    try testing.expect(h.drawn("0 files"));
+    try h.click("a.flac");
+    h.ui.input.addKey(.{ .key = .delete });
+    try h.run();
+    try h.run();
+    try testing.expect(h.drawn("1 file"));
+    try testing.expect(!h.drawn("a.flac"));
+    try h.f.expectNames(&.{ "a.flac", "b.flac" });
 }

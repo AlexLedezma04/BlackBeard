@@ -1,126 +1,12 @@
-//! The Audio Formatter from adding files to deleting originals, first without the
-//! UI, then through the panel.
+//! Convert Audio through its panel, with the real ffmpeg.
 const std = @import("std");
 const testing = std.testing;
 const bb = @import("blackbeard");
-const convert = bb.domains.convert;
-const service = convert.service;
-const probe = bb.media.probe;
+const Status = bb.jobs.batch.Status;
 const Fixture = bb.fs.testing.Fixture;
 const inputs = @import("inputs.zig");
 const options = @import("test_options");
 const wav = @import("wav.zig");
-
-const Analyzed = struct {
-    mutex: std.Io.Mutex = .init,
-    infos: [2]probe.MediaInfo = .{ .{}, .{} },
-    codecs: [2]?[]u8 = @splat(null),
-    failed: bool = false,
-
-    fn deinit(self: *Analyzed) void {
-        for (self.codecs) |c| if (c) |s| testing.allocator.free(s);
-    }
-
-    fn send(ctx: *anyopaque, index: usize, result: probe.Result) void {
-        const self: *Analyzed = @ptrCast(@alignCast(ctx));
-        self.mutex.lockUncancelable(testing.io);
-        defer self.mutex.unlock(testing.io);
-        switch (result) {
-            .info => |info| {
-                const codec = testing.allocator.dupe(u8, info.codec orelse "") catch @panic("OOM");
-                self.codecs[index] = codec;
-                var copy = info;
-                copy.codec = codec;
-                self.infos[index] = copy;
-            },
-            .failed => self.failed = true,
-        }
-    }
-};
-
-const Recorder = struct {
-    statuses: [2]service.Status = @splat(.pending),
-
-    fn sink(self: *Recorder) service.Sink {
-        return .{ .ctx = self, .send = send };
-    }
-
-    fn send(ctx: *anyopaque, event: service.Event) void {
-        const self: *Recorder = @ptrCast(@alignCast(ctx));
-        switch (event) {
-            .status => |s| self.statuses[s.index] = s.status,
-            .progress => {},
-        }
-    }
-};
-
-fn expectFlac(ffprobe: []const u8, path: []const u8) !void {
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena.deinit();
-    const info = switch (try probe.analyze(arena.allocator(), testing.io, ffprobe, path)) {
-        .info => |i| i,
-        .failed => |why| {
-            std.debug.print("{s}: {s}\n", .{ path, why });
-            return error.ProbeFailed;
-        },
-    };
-    try testing.expectEqualStrings("flac", info.codec.?);
-    try testing.expectEqual(@as(?u32, 44100), info.sample_rate);
-    try testing.expectEqual(@as(?u32, 16), info.bit_depth);
-    try testing.expectEqual(@as(?u32, 2), info.channels);
-}
-
-test "a queue converts to the settings' format and deletes its sources" {
-    var f: Fixture = try .init(&.{});
-    defer f.deinit();
-    var helpers: inputs.Helpers = try .find(&f);
-    defer helpers.deinit();
-    const bytes = try wav.silence(testing.allocator, 44100);
-    defer testing.allocator.free(bytes);
-    try f.tmp.dir.writeFile(testing.io, .{ .sub_path = "One.wav", .data = bytes });
-    try f.tmp.dir.writeFile(testing.io, .{ .sub_path = "Two.wav", .data = bytes });
-    try f.tmp.dir.createDirPath(testing.io, "out");
-
-    const paths = [_][]const u8{ f.path("One.wav"), f.path("Two.wav") };
-    var analyzed: Analyzed = .{};
-    defer analyzed.deinit();
-    try service.analyzeAll(testing.allocator, testing.io, helpers.ffprobe, &paths, .{ .ctx = &analyzed, .send = Analyzed.send });
-    try testing.expect(!analyzed.failed);
-
-    var session: convert.session.Session = .init(testing.allocator, f.root);
-    defer session.deinit();
-    for (paths, analyzed.infos) |path, info| try testing.expectEqual(null, try session.add(path, info));
-    try testing.expectEqual(convert.config.Config{ .format = .wav, .sample_rate = 44100, .bit_depth = 16, .channels = 2 }, session.config);
-
-    const out = f.path("out");
-    try session.setOutputDir(out);
-    const refused = (try session.prepare(testing.io)).?;
-    try testing.expectEqualStrings(convert.queue.no_op_title, refused.title);
-
-    session.config = convert.config.fromSettings(.flac, 44100, 16, 2);
-    try session.setOutputName(0, "Renamed");
-    try testing.expectEqual(null, try session.prepare(testing.io));
-
-    const items = try session.items(testing.allocator);
-    defer testing.allocator.free(items);
-    var rec: Recorder = .{};
-    try testing.expectEqual(null, try service.convert(testing.allocator, testing.io, .{ .ffmpeg = helpers.ffmpeg, .ffprobe = helpers.ffprobe }, out, session.config, items, rec.sink()));
-    for (session.rows.items, rec.statuses) |*row, status| row.status = status;
-    try testing.expectEqualSlices(service.Status, &.{ .completed, .completed }, &rec.statuses);
-    try f.expectNamesIn("out", &.{ "Renamed.flac", "Two.flac" });
-    try expectFlac(helpers.ffprobe, f.path("out/Renamed.flac"));
-    try expectFlac(helpers.ffprobe, f.path("out/Two.flac"));
-
-    const statuses = try session.statuses(testing.allocator);
-    defer testing.allocator.free(statuses);
-    const sum = try service.summary(testing.allocator, statuses, out);
-    defer testing.allocator.free(sum.text);
-    try testing.expectEqualStrings("Conversion complete", sum.header);
-
-    try testing.expectEqual(null, try service.deleteOriginals(testing.allocator, testing.io, items, statuses));
-    try f.expectNames(&.{"out"});
-    try f.expectNamesIn("out", &.{ "Renamed.flac", "Two.flac" });
-}
 
 const Panel = bb.ui.panels.testing.Harness(bb.ui.panels.convert.Convert);
 
@@ -135,14 +21,17 @@ fn open(h: *Panel, hang: bool) !inputs.Helpers {
 
     h.init(f, .init(testing.allocator, .{
         .io = testing.io,
-        .home_dir = f.root,
+        .trash = bb.ui.panels.testing.trash,
         .ffmpeg = .{ .ffmpeg = if (hang) stuck else helpers.ffmpeg, .ffprobe = helpers.ffprobe },
     }));
     const bytes = try wav.silence(testing.allocator, 44100);
     defer testing.allocator.free(bytes);
     try h.write("One.wav", bytes);
     try h.give(bb.app.request.dropped, &.{"One.wav"});
-    try waitFor(h, "Pending");
+    try h.p.analysis.group.await(testing.io);
+    try h.p.poll(testing.allocator);
+    try h.run();
+    try testing.expect(h.p.session.rows.items[0].info != null);
     h.p.settings.format.selected = 3;
     h.p.settings.format.changed = true;
     try h.run();
@@ -160,16 +49,45 @@ fn waitFor(h: *Panel, text: []const u8) !void {
     return error.TestTimedOut;
 }
 
-test "the panel: Cancel stops ffmpeg and keeps the source" {
+test "Convert, then trash the original when asked" {
+    var h: Panel = undefined;
+    var helpers = try open(&h, false);
+    defer helpers.deinit();
+    defer h.deinit();
+    try h.p.output.pick(testing.allocator, h.f.root);
+    h.p.trash_originals = true;
+    try h.p.session.setOutputName(0, "Renamed");
+    try h.run();
+    try h.click("Convert 1 file, trash originals");
+    try waitFor(&h, "Converted 1 file.");
+    try testing.expect(h.drawn("Done"));
+    try h.f.expectNames(&.{"Renamed.flac"});
+}
+
+test "a file that already is what is asked for is not converted" {
+    var h: Panel = undefined;
+    var helpers = try open(&h, false);
+    defer helpers.deinit();
+    defer h.deinit();
+    try h.p.session.setConfig(bb.domains.convert.config.fromSettings(.wav, null, null, null));
+    h.p.trash_originals = true;
+    try h.run();
+    try h.click("Convert 1 file, trash originals");
+    try waitFor(&h, "Failed");
+    try testing.expectEqualStrings("One.wav: Already WAV with these settings, so there is nothing to convert", h.p.session.rows.items[0].state.message);
+    try h.f.expectNames(&.{"One.wav"});
+}
+
+test "Cancel stops ffmpeg and keeps the source" {
     var h: Panel = undefined;
     var helpers = try open(&h, true);
     defer helpers.deinit();
     defer h.deinit();
-    try h.click("Start Batch Conversion");
+    try h.click("Convert 1 file");
     try waitFor(&h, "10%");
     try h.click("Cancel");
     try testing.expect(!h.p.converting);
-    try testing.expectEqual(service.Status.cancelled, h.p.session.rows.items[0].status);
-    try testing.expect(!h.p.alerts.open());
+    try testing.expectEqual(Status.cancelled, h.p.session.rows.items[0].state.status);
+    try testing.expect(h.drawn("Retry 1 file"));
     try h.f.expectNames(&.{ "One.wav", "hang_ffmpeg" });
 }

@@ -39,8 +39,10 @@ pub fn combo(ui: *Ui, state: *Combo, r: Rect, items: []const []const u8) bool {
 
     const m = ui.input.mouse;
     if (state.open and ui.input.pressed and !r.contains(m) and !state.list.contains(m)) state.open = false;
+    if (state.open and !ui.focused(id)) state.open = false;
 
     if (can_open) {
+        ui.tabStop(id, r);
         _ = ui.press(id, r, true);
         if (ui.click(id, r)) {
             if (state.open) {
@@ -51,27 +53,24 @@ pub fn combo(ui: *Ui, state: *Combo, r: Rect, items: []const []const u8) bool {
         }
     }
 
-    if (ui.focused(id)) for (ui.keys()) |k| {
-        switch (k.key) {
-            .up => if (state.open) {
-                state.hovered -|= 1;
-            } else if (state.selected > 0) {
-                changed = choose(state, state.selected - 1) or changed;
-            },
-            .down => if (state.open) {
-                if (state.hovered + 1 < items.len) state.hovered += 1;
-            } else if (state.selected + 1 < items.len) {
-                changed = choose(state, state.selected + 1) or changed;
-            },
-            .enter, .space => if (state.open) {
+    if (ui.focused(id)) {
+        while (ui.takeKey(.up)) if (state.open) {
+            state.hovered -|= 1;
+        } else if (state.selected > 0) {
+            changed = choose(state, state.selected - 1) or changed;
+        };
+        while (ui.takeKey(.down)) if (state.open) {
+            if (state.hovered + 1 < items.len) state.hovered += 1;
+        } else if (state.selected + 1 < items.len) {
+            changed = choose(state, state.selected + 1) or changed;
+        };
+        if (can_open and (ui.takeKey(.enter) or ui.takeKey(.space))) {
+            if (state.open) {
                 changed = choose(state, state.hovered) or changed;
-            } else if (can_open) {
-                openList(state);
-            },
-            .escape => state.open = false,
-            else => {},
+            } else openList(state);
         }
-    };
+        if (state.open and ui.takeKey(.escape)) state.open = false;
+    }
 
     const border = if (ui.hover(r) or state.open) theme.accent_primary else theme.border;
     canvas.box(r, theme.bg_secondary, border, theme.metrics.border);
@@ -81,6 +80,7 @@ pub fn combo(ui: *Ui, state: *Combo, r: Rect, items: []const []const u8) bool {
         canvas.clip(null);
     }
     drawArrow(canvas, r);
+    ui.focusRing(id, r);
 
     if (state.open) {
         state.list = listRect(canvas, r, items.len);
@@ -101,7 +101,8 @@ fn runList(ctx: *anyopaque, ui: *Ui) void {
     const canvas = ui.canvas;
     // Inside the Combo's own memory, so no other widget has this id.
     const list_id = Ui.id(state) + 1;
-    _ = ui.press(list_id, state.list, false);
+    // The list closes when the box loses the focus.
+    if (ui.press(list_id, state.list, false)) ui.takeFocus(Ui.id(state));
     canvas.box(state.list, theme.bg_secondary, theme.border, theme.metrics.border);
     for (state.items, 0..) |item, i| {
         const row = rowRect(canvas, state.list, i);
@@ -110,7 +111,7 @@ fn runList(ctx: *anyopaque, ui: *Ui) void {
         if (hovered and ui.input.released and ui.active == list_id and choose(state, i)) state.changed = true;
 
         const selected = i == state.selected;
-        if (hovered) {
+        if (i == state.hovered) {
             canvas.fillRect(row, theme.bg_elevated);
         } else if (selected) {
             canvas.fillRect(row, theme.accent_primary);

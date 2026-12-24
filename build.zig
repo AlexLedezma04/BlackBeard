@@ -74,7 +74,7 @@ pub fn build(b: *std.Build) void {
     addTests(b, unit_step, sdl_free);
     test_step.dependOn(unit_step);
     // One program per file, so the slow ones run at the same time.
-    for ([_][]const u8{ "proc", "split", "sacd", "probe", "convert", "convert_queue" }) |name| {
+    for ([_][]const u8{ "proc", "split", "sacd", "probe", "convert", "convert_queue", "trash" }) |name| {
         addTests(b, test_step, b.createModule(.{
             .root_source_file = b.path(b.fmt("tests/{s}.zig", .{name})),
             .target = target,

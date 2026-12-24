@@ -10,5 +10,5 @@ pub fn bar(ui: *Ui, r: Rect, fraction: f32) void {
     c.box(r, theme.bg_tertiary, theme.border, theme.metrics.border);
     const inner = r.inset(theme.metrics.border);
     const f = if (std.math.isNan(fraction)) 0 else std.math.clamp(fraction, 0, 1);
-    c.fillRect(.{ .x = inner.x, .y = inner.y, .w = inner.w * f, .h = inner.h }, theme.accent_primary);
+    c.fillRect(.{ .x = inner.x, .y = inner.y, .w = inner.w * f, .h = inner.h }, theme.action);
 }

@@ -8,6 +8,7 @@ const png = @import("platform/png.zig");
 const Event = @import("platform/event.zig").Event;
 const Workbench = @import("ui/workbench.zig").Workbench;
 const request = @import("app/request.zig");
+const file_url = @import("app/file_url.zig");
 const assets = @import("assets");
 const Ui = @import("ui/context.zig").Ui;
 const dialog = @import("platform/dialog.zig");
@@ -56,7 +57,6 @@ pub fn main(init: std.process.Init) !void {
         .sacd_extract = helpers.path(.sacd_extract),
         .sacd_missing = helpers.missing(&sacd_missing_buf, .sacd_extract),
         .temp_dir = tempDir(init.environ_map),
-        .home_dir = init.environ_map.get(if (builtin.os.tag == .windows) "USERPROFILE" else "HOME") orelse "",
     });
     defer workbench.deinit(gpa);
     if (c.SDL_getenv("BLACKBEARD_TOOL")) |name| {
@@ -71,14 +71,13 @@ pub fn main(init: std.process.Init) !void {
 
     // Sleeps until an event comes and draws only when something changed.
     var dirty = true;
-    var quit = false;
     var paste: ?[]const u8 = null;
     var drop: std.ArrayList([]const u8) = .empty;
     defer {
         freeDrop(gpa, &drop);
         drop.deinit(gpa);
     }
-    while (!quit) {
+    while (!workbench.quit) {
         if (dirty) {
             // Input can change what an earlier widget shows, so draw once more.
             const acted = ui.input.pressed or ui.input.released or ui.input.key_count > 0;
@@ -89,6 +88,11 @@ pub fn main(init: std.process.Init) !void {
             if (ui.copied) |s| input.setClipboardText(s);
             if (workbench.request) |req| switch (req) {
                 .pick => |pick| dialog.show(&window, pick, gpa, &picks),
+                .open_folder => |path| {
+                    const url = try file_url.alloc(gpa, path);
+                    defer gpa.free(url);
+                    if (!c.SDL_OpenURL(url)) std.debug.print("cannot open {s}: {s}\n", .{ url, c.SDL_GetError() });
+                },
             };
             workbench.request = null;
             if (paste) |p| input.freeText(p);
@@ -106,7 +110,7 @@ pub fn main(init: std.process.Init) !void {
             // Pointer positions come in window coordinates.
             const to_units = window.pixelDensity() / renderer.scale;
             switch (ev) {
-                .quit => quit = true,
+                .quit => workbench.requestQuit(),
                 .redraw => {
                     renderer.scale = envScale() orelse window.displayScale();
                 },
@@ -142,7 +146,6 @@ pub fn main(init: std.process.Init) !void {
                 },
             }
             dirty = true;
-            if (quit) break;
         }
     }
 }

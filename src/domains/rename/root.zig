@@ -1,4 +1,4 @@
-//! Batch Rename.
+//! Rename Files.
 
 pub const execute = @import("execute.zig");
 pub const plan = @import("plan.zig");
