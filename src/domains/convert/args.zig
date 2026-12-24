@@ -49,7 +49,7 @@ fn isLossless(config: Config) bool {
 }
 
 /// Nothing asks for a change and the codec is already the target's.
-fn canCopy(config: Config, info: ?MediaInfo) bool {
+pub fn canCopy(config: Config, info: ?MediaInfo) bool {
     const i = info orelse return false;
     const codec = i.codec orelse return false;
     if (needsReencode(config, i)) return false;

@@ -1,4 +1,5 @@
 //! What the user did since the last frame, in UI units.
+const std = @import("std");
 
 pub const Key = enum {
     left,
@@ -52,6 +53,16 @@ pub const Input = struct {
 
     pub fn pressedKeys(self: *const Input) []const KeyPress {
         return self.keys[0..self.key_count];
+    }
+
+    /// Removes the first press of `key`, so nothing else acts on it.
+    pub fn takeKey(self: *Input, key: Key) bool {
+        for (self.pressedKeys(), 0..) |k, i| if (k.key == key) {
+            std.mem.copyForwards(KeyPress, self.keys[i .. self.key_count - 1], self.keys[i + 1 .. self.key_count]);
+            self.key_count -= 1;
+            return true;
+        };
+        return false;
     }
 
     pub fn text(self: *const Input) []const u8 {

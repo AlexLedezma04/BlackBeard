@@ -3,7 +3,15 @@ const std = @import("std");
 const testing = std.testing;
 const canvas = @import("../canvas.zig");
 const Ui = @import("../context.zig").Ui;
-const Fixture = @import("../../fs/root.zig").testing.Fixture;
+const fs = @import("../../fs/root.zig");
+const Fixture = fs.testing.Fixture;
+const shared = @import("shared.zig");
+
+/// Stands in for the real trash, which tests must not fill.
+pub fn trash(gpa: std.mem.Allocator, io: std.Io, paths: []const []const u8) error{OutOfMemory}![]const []const u8 {
+    for (paths) |path| std.Io.Dir.cwd().deleteFile(io, path) catch {};
+    return gpa.alloc([]const u8, 0);
+}
 
 pub fn Harness(comptime Panel: type) type {
     return struct {
@@ -30,7 +38,7 @@ pub fn Harness(comptime Panel: type) type {
         pub fn run(h: *Self) !void {
             h.rec.clear();
             h.ui.begin(h.rec.canvas());
-            _ = try h.p.frame(&h.ui, testing.allocator, h.area);
+            _ = try shared.page(&h.ui, testing.allocator, &h.p, h.area, 0);
             h.ui.end();
         }
 

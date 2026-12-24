@@ -3,19 +3,19 @@
 const std = @import("std");
 const strings = @import("../../text/strings.zig");
 const names = @import("../../text/names.zig");
-const rename = @import("../../text/rename.zig");
+const text_rename = @import("../../text/rename.zig");
 const parser = @import("parser.zig");
 const patterns = @import("patterns.zig");
 const split = @import("split.zig");
+const batch = @import("../../jobs/batch.zig");
 const split_args = @import("split_args.zig");
-const fs = @import("../../fs/root.zig");
 
 pub const Row = struct {
     track: parser.Track,
     output_name: []const u8,
     source: []const u8,
     label: []const u8,
-    status: split.Status = .pending,
+    state: batch.State = .{},
 
     pub fn fields(self: Row) patterns.Fields {
         return .{
@@ -24,6 +24,13 @@ pub const Row = struct {
             .artist = self.track.artist,
             .source = self.label,
         };
+    }
+
+    /// A track already cut is cut again under its new name.
+    fn rename(self: *Row, name: []const u8) void {
+        if (std.mem.eql(u8, name, self.output_name)) return;
+        self.output_name = name;
+        self.state = .{};
     }
 };
 
@@ -37,7 +44,6 @@ pub const Session = struct {
     rows: std.ArrayList(Row) = .empty,
     /// With its dot.
     extension: []const u8 = ".flac",
-    output_dir: []const u8 = "",
 
     pub fn init(gpa: std.mem.Allocator) Session {
         return .{ .arena = .init(gpa) };
@@ -52,7 +58,6 @@ pub const Session = struct {
         self.sources = .empty;
         self.rows = .empty;
         self.extension = ".flac";
-        self.output_dir = "";
     }
 
     /// The extension comes from the first CUE file only.
@@ -71,37 +76,41 @@ pub const Session = struct {
             copy.title = try a.dupe(u8, track.title);
             copy.artist = try a.dupe(u8, track.artist);
             const fields: patterns.Fields = .{ .number = copy.number, .title = copy.title, .artist = copy.artist, .source = label };
-            const name = try patterns.render(a, fields, patterns.default.pattern, ext, .track);
+            const name = try patterns.render(a, fields, patterns.default.pattern, ext);
             try self.rows.append(a, .{ .track = copy, .output_name = name, .source = audio, .label = label });
         }
+        if (self.sources.items.len > 1) try self.labelNames();
     }
 
-    /// Sets the output folder when blank, and labels names when there are several
-    /// sources.
-    pub fn finishLoad(self: *Session, io: std.Io, first_cue: []const u8) !void {
-        if (strings.isBlank(self.output_dir)) {
-            if (std.fs.path.dirname(first_cue)) |dir| {
-                if (fs.isDir(io, dir)) try self.setOutputDir(dir);
-            }
-        }
-        if (self.sources.items.len == 0) self.output_dir = "";
-
-        if (self.sources.items.len > 1) {
-            const a = self.arena.allocator();
-            for (self.rows.items) |*row| {
-                if (try patterns.withLabel(a, row.fields(), row.output_name)) |name| row.output_name = name;
-            }
+    /// Each name once, so tracks of two CUE files do not clash.
+    fn labelNames(self: *Session) !void {
+        for (self.rows.items) |*row| {
+            // Its file has the old name, or soon will.
+            if (row.state.in_batch or row.state.status == .completed) continue;
+            if (try patterns.withLabel(self.arena.allocator(), row.fields(), row.output_name)) |name| row.output_name = name;
         }
     }
 
-    pub fn setOutputDir(self: *Session, path: []const u8) !void {
-        self.output_dir = try self.arena.allocator().dupe(u8, path);
+    pub fn setStatus(self: *Session, row: usize, status: batch.Status, why: []const u8) !void {
+        const r = &self.rows.items[row];
+        const message = if (why.len == 0) "" else try std.fmt.allocPrint(self.arena.allocator(), "Track {d}: {s}", .{ r.track.number, why });
+        r.state.set(status, message);
+    }
+
+    /// The caller frees it.
+    fn trackName(self: *const Session, gpa: std.mem.Allocator, row: Row, pattern: []const u8) ![]u8 {
+        const name = try patterns.render(gpa, row.fields(), pattern, self.extension);
+        if (self.sources.items.len < 2) return name;
+        errdefer gpa.free(name);
+        const labelled = try patterns.withLabel(gpa, row.fields(), name) orelse return name;
+        gpa.free(name);
+        return labelled;
     }
 
     pub fn applyPattern(self: *Session, pattern: []const u8) !void {
         const a = self.arena.allocator();
         for (self.rows.items) |*row| {
-            row.output_name = try patterns.render(a, row.fields(), pattern, self.extension, .track);
+            row.rename(try self.trackName(a, row.*, pattern));
         }
     }
 
@@ -115,14 +124,14 @@ pub const Session = struct {
             gpa.free(out);
         }
         for (self.rows.items[0..n], 0..) |row, i| {
-            out[i] = try patterns.render(gpa, row.fields(), pattern, self.extension, .preview);
+            out[i] = try self.trackName(gpa, row, pattern);
             done += 1;
         }
         return out;
     }
 
     /// Returns how many names changed.
-    pub fn batchRename(self: *Session, find: []const u8, replace: []const u8) !usize {
+    pub fn batchRename(self: *Session, edit: text_rename.Edit) !usize {
         const a = self.arena.allocator();
         var updated: usize = 0;
         for (self.rows.items) |*row| {
@@ -137,10 +146,10 @@ pub const Session = struct {
                     extension = original[dot..];
                 }
             }
-            const renamed = try rename.renameBase(a, base, find, replace);
+            const renamed = try text_rename.renameBase(a, base, edit);
             const merged = try std.mem.concat(a, u8, &.{ renamed, extension });
             if (std.mem.eql(u8, merged, original)) continue;
-            row.output_name = try patterns.outputName(a, row.fields(), merged);
+            row.rename(try patterns.outputName(a, row.fields(), merged));
             updated += 1;
         }
         return updated;
@@ -148,38 +157,35 @@ pub const Session = struct {
 
     pub fn setOutputName(self: *Session, row: usize, value: []const u8) !void {
         const target = &self.rows.items[row];
-        target.output_name = try patterns.outputName(self.arena.allocator(), target.fields(), value);
-    }
-
-    pub fn isReady(self: *const Session) bool {
-        return self.sources.items.len > 0 and
-            self.rows.items.len > 0 and
-            strings.trim(self.output_dir).len > 0;
+        target.rename(try patterns.outputName(self.arena.allocator(), target.fields(), value));
     }
 
     /// The strings point into the session. The caller frees the slice.
     pub fn splitItems(self: *const Session, gpa: std.mem.Allocator) ![]split.Item {
         const items = try gpa.alloc(split.Item, self.rows.items.len);
         for (self.rows.items, items) |row, *item| {
-            item.* = .{ .track = row.track, .output_name = row.output_name, .source = row.source };
+            item.* = .{ .track = row.track, .output_name = row.output_name, .source = row.source, .done = row.state.status == .completed };
         }
         return items;
     }
 
+    /// The CUE and audio files the last batch finished: all their tracks are cut.
     /// The caller frees the slice.
-    pub fn originals(self: *const Session, gpa: std.mem.Allocator) ![]split.Source {
-        const out = try gpa.alloc(split.Source, self.sources.items.len);
-        for (self.sources.items, out) |source, *item| {
-            item.* = .{ .cue = source.cue, .audio = source.audio };
-        }
-        return out;
+    pub fn finished(self: *const Session, gpa: std.mem.Allocator) ![]const []const u8 {
+        var out: std.ArrayList([]const u8) = .empty;
+        errdefer out.deinit(gpa);
+        for (self.sources.items) |source| if (self.isFinished(source.audio)) try out.appendSlice(gpa, &.{ source.cue, source.audio });
+        return out.toOwnedSlice(gpa);
     }
 
-    pub fn audioSummary(self: *const Session, buf: []u8) []const u8 {
-        const n = self.sources.items.len;
-        if (n == 0) return "";
-        if (n == 1) return names.fileName(self.sources.items[0].audio);
-        return std.fmt.bufPrint(buf, "{d} audio files resolved", .{n}) catch "";
+    fn isFinished(self: *const Session, audio: []const u8) bool {
+        var worked = false;
+        for (self.rows.items) |row| {
+            if (!std.mem.eql(u8, row.source, audio)) continue;
+            if (row.state.status != .completed) return false;
+            worked = worked or row.state.in_batch;
+        }
+        return worked;
     }
 };
 
@@ -219,29 +225,28 @@ test "add copies the cue, names rows with the default pattern and the label" {
     try testing.expectEqualStrings("My Album", source.label);
 
     try testing.expectEqual(@as(usize, 2), s.rows.items.len);
-    try testing.expectEqualStrings("1 - Song.flac", s.rows.items[0].output_name);
-    try testing.expectEqualStrings("2 - Other.flac", s.rows.items[1].output_name);
+    try testing.expectEqualStrings("01 - Song.flac", s.rows.items[0].output_name);
+    try testing.expectEqualStrings("02 - Other.flac", s.rows.items[1].output_name);
     for (s.rows.items) |row| {
         try testing.expectEqualStrings("My Album", row.label);
         try testing.expectEqualStrings("/music/album.flac", row.source);
-        try testing.expectEqual(split.Status.pending, row.status);
+        try testing.expectEqual(batch.Status.pending, row.state.status);
     }
     try testing.expectEqualStrings("Band", s.rows.items[0].fields().artist);
     try testing.expectEqualStrings("My Album", s.rows.items[0].fields().source);
 }
 
-test "finishLoad adds each label once with two sources" {
+test "with two sources, each name has its label once" {
     var s: Session = .init(testing.allocator);
     defer s.deinit();
     try s.add("/m/Disc_1.cue", "/m/a.flac", &two_tracks);
     try s.add("/m/Disc_2.cue", "/m/b.flac", &two_tracks);
-    try s.finishLoad(testing.io, "/m/Disc_1.cue");
-    try s.finishLoad(testing.io, "/m/Disc_1.cue");
+    try s.applyPattern("");
 
-    try testing.expectEqualStrings("Disc 1 1 - Song.flac", s.rows.items[0].output_name);
-    try testing.expectEqualStrings("Disc 1 2 - Other.flac", s.rows.items[1].output_name);
-    try testing.expectEqualStrings("Disc 2 1 - Song.flac", s.rows.items[2].output_name);
-    try testing.expectEqualStrings("Disc 2 2 - Other.flac", s.rows.items[3].output_name);
+    try testing.expectEqualStrings("Disc 1 01 - Song.flac", s.rows.items[0].output_name);
+    try testing.expectEqualStrings("Disc 1 02 - Other.flac", s.rows.items[1].output_name);
+    try testing.expectEqualStrings("Disc 2 01 - Song.flac", s.rows.items[2].output_name);
+    try testing.expectEqualStrings("Disc 2 02 - Other.flac", s.rows.items[3].output_name);
 }
 
 test "applyPattern renders every row, blank falls back to the default" {
@@ -254,24 +259,31 @@ test "applyPattern renders every row, blank falls back to the default" {
     try testing.expectEqualStrings("Other.flac", s.rows.items[1].output_name);
 
     try s.applyPattern("  ");
-    try testing.expectEqualStrings("01 - Band - Song.flac", s.rows.items[0].output_name);
+    try testing.expectEqualStrings("01 - Song.flac", s.rows.items[0].output_name);
 }
 
-test "splitItems and originals mirror the session" {
+test "only sources the last batch finished are given back" {
     var s: Session = .init(testing.allocator);
     defer s.deinit();
     try s.add("/m/a.cue", "/m/a.flac", &two_tracks);
+    try s.add("/m/b.cue", "/m/b.flac", &two_tracks);
+    batch.start(s.rows.items);
+    for ([_]batch.Status{ .completed, .completed, .completed, .failed }, 0..) |status, i| try s.setStatus(i, status, "");
+    try s.add("/m/c.cue", "/m/c.flac", &two_tracks);
+    try expectFinished(&s, &.{ "/m/a.cue", "/m/a.flac" });
 
     const items = try s.splitItems(testing.allocator);
     defer testing.allocator.free(items);
-    try testing.expectEqual(@as(usize, 2), items.len);
-    try testing.expectEqualStrings("1 - Song.flac", items[0].output_name);
-    try testing.expectEqualStrings("/m/a.flac", items[1].source);
-    try testing.expectEqual(@as(i32, 2), items[1].track.number);
+    try testing.expect(items[2].done and !items[3].done);
 
-    const origins = try s.originals(testing.allocator);
-    defer testing.allocator.free(origins);
-    try testing.expectEqual(@as(usize, 1), origins.len);
-    try testing.expectEqualStrings("/m/a.cue", origins[0].cue);
-    try testing.expectEqualStrings("/m/a.flac", origins[0].audio);
+    batch.start(s.rows.items);
+    try s.setStatus(3, .completed, "");
+    try expectFinished(&s, &.{ "/m/b.cue", "/m/b.flac" });
+}
+
+fn expectFinished(s: *const Session, want: []const []const u8) !void {
+    const got = try s.finished(testing.allocator);
+    defer testing.allocator.free(got);
+    try testing.expectEqual(want.len, got.len);
+    for (want, got) |w, g| try testing.expectEqualStrings(w, g);
 }

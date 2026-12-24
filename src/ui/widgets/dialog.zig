@@ -70,15 +70,8 @@ pub fn buttons(ui: *Ui, f: Frame, items: []const Button) ?usize {
         x -= 8;
     }
     if (items.len == 0 or ui.blocked != null) return picked;
-    for (ui.keys()) |k| switch (k.key) {
-        .enter => if (items[items.len - 1].enabled) {
-            picked = items.len - 1;
-        },
-        .escape => if (items[0].enabled) {
-            picked = 0;
-        },
-        else => {},
-    };
+    if (items[items.len - 1].enabled and ui.takeKey(.enter)) picked = items.len - 1;
+    if (items[0].enabled and ui.takeKey(.escape)) picked = 0;
     return picked;
 }
 

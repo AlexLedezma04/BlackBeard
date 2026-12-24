@@ -11,14 +11,19 @@ const Cue = @import("panels/cue.zig").Cue;
 const Sacd = @import("panels/sacd.zig").Sacd;
 const Convert = @import("panels/convert.zig").Convert;
 const Env = @import("panels/env.zig").Env;
+const shared = @import("panels/shared.zig");
+const message = @import("widgets/message.zig");
 const request = @import("../app/request.zig");
 
 /// In sidebar order. Each names a `Workbench` field.
 pub const Tool = enum { cue, sacd, convert, rename };
 
-const labels = [_][]const u8{ "CUE Splitter", "SACD Extractor", "Audio Formatter", "Batch Rename" };
+const labels = [_][]const u8{ "Split Album (CUE)", "Extract SACD", "Convert Audio", "Rename Files" };
 
 const wheel_step = 60;
+
+/// Room kept around a widget Tab scrolls to.
+const reveal_gap = 24;
 
 /// `h` is 0 when the page fits the window.
 const Page = struct { scroll: scrollbar.Scroll = .{}, h: f32 = 0 };
@@ -31,15 +36,24 @@ pub const Workbench = struct {
     rename: Rename,
     pages: std.EnumArray(Tool, Page) = .initFill(.{}),
     request: ?request.Request = null,
+    confirm_quit: bool = false,
+    quit: bool = false,
 
     pub fn init(gpa: std.mem.Allocator, env: Env) Workbench {
-        return .{ .cue = .init(gpa, env), .sacd = .init(gpa, env), .convert = .init(gpa, env), .rename = .{ .io = env.io } };
+        return .{ .cue = .init(gpa, env), .sacd = .init(gpa, env), .convert = .init(gpa, env), .rename = .init(gpa, env) };
     }
 
     pub fn poll(self: *Workbench, gpa: std.mem.Allocator) !void {
-        try self.cue.poll(gpa);
-        try self.sacd.poll(gpa);
-        try self.convert.poll(gpa);
+        inline for (comptime std.meta.tags(Tool)) |t| try @field(self, @tagName(t)).poll(gpa);
+    }
+
+    /// Asks first when a job would be lost.
+    pub fn requestQuit(self: *Workbench) void {
+        inline for (comptime std.meta.tags(Tool)) |t| if (@field(self, @tagName(t)).busy()) {
+            self.confirm_quit = true;
+            return;
+        };
+        self.quit = true;
     }
 
     /// Panels cancel and join their jobs first.
@@ -59,25 +73,41 @@ pub const Workbench = struct {
                 const panel = &@field(self, @tagName(t));
                 const page = self.pages.getPtr(t);
                 ui.canvas.fillRect(area, theme.bg_primary);
+                const view = shared.viewOf(ui.canvas, area);
+                if (ui.reveal) |stop| page.scroll.offset += outside(view, stop);
+                ui.reveal = null;
+                page.scroll.clamp(view.h, page.h);
                 if (page.h > 0) {
-                    const bar: Rect = .{ .x = width - scrollbar.width, .y = 0, .w = scrollbar.width, .h = height };
+                    const bar: Rect = .{ .x = width - scrollbar.width, .y = 0, .w = scrollbar.width, .h = view.h };
                     scrollbar.scrollbar(ui, Ui.id(page), bar, &page.scroll, page.h);
                 }
-                const h = try panel.frame(ui, gpa, .{ .x = area.x, .y = -page.scroll.offset, .w = area.w, .h = height });
-                measure(ui, page, area, h);
+                const h = try shared.page(ui, gpa, panel, area, page.scroll.offset);
+                measure(ui, page, view, h);
                 if (panel.request) |r| self.request = route(t, r);
                 panel.request = null;
             },
         }
+        if (self.confirm_quit) {
+            if (message.confirm(ui, Ui.id(&self.confirm_quit), "Quit now?", "Files are still being worked on. Those not finished will be lost; the originals stay.", "Quit")) |yes| {
+                self.confirm_quit = false;
+                self.quit = yes;
+            }
+        }
+    }
+
+    /// How far to scroll to bring `r` into `view`.
+    fn outside(view: Rect, r: Rect) f32 {
+        if (r.y < view.y + reveal_gap) return r.y - view.y - reveal_gap;
+        return @max(0, r.y + r.h + reveal_gap - view.y - view.h);
     }
 
     /// Takes the wheel the panel left, for the next frame.
-    fn measure(ui: *Ui, page: *Page, area: Rect, h: f32) void {
+    fn measure(ui: *Ui, page: *Page, view: Rect, h: f32) void {
         const before = page.*;
-        page.h = if (h > area.h + 1) h else 0;
-        if (ui.hover(area)) page.scroll.offset -= ui.input.wheel * wheel_step;
-        page.scroll.clamp(area.h, page.h);
-        ui.again = @abs(page.h - before.h) > 1 or page.scroll.offset != before.scroll.offset;
+        page.h = if (h > view.h + 1) h else 0;
+        if (ui.hover(view)) page.scroll.offset -= ui.input.wheel * wheel_step;
+        page.scroll.clamp(view.h, page.h);
+        if (@abs(page.h - before.h) > 1 or page.scroll.offset != before.scroll.offset) ui.again = true;
     }
 
     /// A drop goes to the active panel, a pick's answer to the one that asked.
@@ -92,6 +122,7 @@ pub const Workbench = struct {
     /// Puts the asking panel in the top bits of the tag.
     fn route(tool: Tool, r: request.Request) request.Request {
         return switch (r) {
+            .open_folder => r,
             .pick => |p| blk: {
                 std.debug.assert(p.tag != request.dropped and p.tag <= 0xffff);
                 var routed = p;
@@ -137,12 +168,12 @@ test "switching tools keeps each panel's files" {
     defer f.deinit();
     try wb.receive(testing.allocator, pickTag(.rename, 1), &.{ f.path("a.flac"), f.path("b.flac") });
 
-    try clickText(&wb, &ui, &rec, "Audio Formatter");
+    try clickText(&wb, &ui, &rec, "Convert Audio");
     try testing.expectEqual(Tool.convert, wb.active);
     try run(&wb, &ui, &rec);
     try testing.expectEqual(@as(usize, 0), wb.convert.session.rows.items.len);
 
-    try clickText(&wb, &ui, &rec, "Batch Rename");
+    try clickText(&wb, &ui, &rec, "Rename Files");
     try run(&wb, &ui, &rec);
     try testing.expect(rec.find("a.flac") != null);
     try testing.expectEqual(@as(usize, 2), wb.rename.queue.items.items.len);
@@ -163,31 +194,69 @@ test "a pick's answer reaches the panel that asked, after a switch" {
 
     wb.active = .sacd;
     try wb.receive(testing.allocator, tag, &.{"/out"});
-    try testing.expectEqualStrings("/out", wb.convert.session.output_dir);
+    try testing.expectEqualStrings("/out", wb.convert.output.path);
     try testing.expectEqual(null, wb.sacd.iso);
     try wb.receive(testing.allocator, 9 << 16 | 1, &.{"/lost"});
 }
 
-test "every tool's last button can be reached in the smallest window" {
+test "in the smallest window the main button stays in view and the rest scrolls" {
     var rec: canvas_zig.Recorder = .{ .allocator = testing.allocator, .width = 880, .height = 300 };
     defer rec.deinit();
     var ui: Ui = .{ .canvas = rec.canvas() };
     var wb: Workbench = .init(testing.allocator, .{ .io = testing.io });
     defer wb.deinit(testing.allocator);
-    for ([_]Tool{ .cue, .convert, .rename }, [_][]const u8{ "Start Split", "Start Batch Conversion", "Start Rename" }) |tool, last| {
+    for ([_]Tool{ .cue, .convert }, [_][]const u8{ "Split", "Convert" }) |tool, main_button| {
         wb.active = tool;
         ui.input.mouse = .{ 205, 5 };
         try run(&wb, &ui, &rec);
-        try testing.expect(rec.find(last).?.y > rec.height);
+        const view = shared.viewOf(ui.canvas, .{ .x = 0, .y = 0, .w = 880, .h = 300 });
+        try testing.expect(rec.find(main_button).?.y > view.h);
+        try testing.expect(rec.find("Output folder").?.y > view.h);
         ui.input.wheel = -100;
         try run(&wb, &ui, &rec);
         try testing.expect(ui.again);
         try run(&wb, &ui, &rec);
-        try testing.expect(rec.find(last).?.y < rec.height - theme.metrics.page_pad_y);
+        try testing.expect(rec.find("Output folder").?.y < view.h);
         try testing.expect(!ui.again);
     }
     rec.height = 1000;
     try run(&wb, &ui, &rec);
     try run(&wb, &ui, &rec);
-    try testing.expectEqual(@as(f32, 0), wb.pages.get(.rename).scroll.offset);
+    try testing.expectEqual(@as(f32, 0), wb.pages.get(.convert).scroll.offset);
+}
+
+test "Tab scrolls to where it goes" {
+    var rec: canvas_zig.Recorder = .{ .allocator = testing.allocator, .width = 880, .height = 300 };
+    defer rec.deinit();
+    var ui: Ui = .{ .canvas = rec.canvas() };
+    var wb: Workbench = .init(testing.allocator, .{ .io = testing.io });
+    defer wb.deinit(testing.allocator);
+    wb.active = .convert;
+    try run(&wb, &ui, &rec);
+    // Back from the first stop is the last one, then up into the page.
+    for (0..3) |_| {
+        ui.input.addKey(.{ .key = .tab, .shift = true });
+        try run(&wb, &ui, &rec);
+        try run(&wb, &ui, &rec);
+    }
+    try testing.expect(wb.pages.get(.convert).scroll.offset > 0);
+}
+
+test "quitting asks only while a job runs" {
+    var rec: canvas_zig.Recorder = .{ .allocator = testing.allocator };
+    defer rec.deinit();
+    var ui: Ui = .{ .canvas = rec.canvas() };
+    var wb: Workbench = .init(testing.allocator, .{ .io = testing.io });
+    defer wb.deinit(testing.allocator);
+    wb.cue.splitting = true;
+    wb.active = .rename;
+    wb.requestQuit();
+    try testing.expect(!wb.quit);
+    try run(&wb, &ui, &rec);
+    try run(&wb, &ui, &rec);
+    try clickText(&wb, &ui, &rec, "Cancel");
+    try testing.expect(!wb.quit and !wb.confirm_quit);
+    wb.cue.splitting = false;
+    wb.requestQuit();
+    try testing.expect(wb.quit);
 }

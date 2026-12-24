@@ -1,0 +1,112 @@
+//! What every batch shares. The functions take the rows of a panel: a slice of
+//! structs with a `state: State`.
+const std = @import("std");
+
+pub const Status = enum {
+    pending,
+    processing,
+    completed,
+    failed,
+    cancelled,
+
+    pub fn text(self: Status) []const u8 {
+        return switch (self) {
+            .pending => "Waiting",
+            .processing => "Working",
+            .completed => "Done",
+            .failed => "Failed",
+            .cancelled => "Cancelled",
+        };
+    }
+};
+
+/// Called from several threads at once.
+pub const Sink = struct {
+    ctx: *anyopaque,
+    send: *const fn (ctx: *anyopaque, event: Event) void,
+
+    pub fn status(self: Sink, index: usize, value: Status, message: []const u8) void {
+        self.send(self.ctx, .{ .status = .{ .index = index, .status = value, .message = message } });
+    }
+};
+
+pub const Event = union(enum) {
+    progress: struct { index: usize, percent: u8 },
+    /// `message` says why it failed; valid only during the call.
+    status: struct { index: usize, status: Status, message: []const u8 = "" },
+};
+
+pub const State = struct {
+    status: Status = .pending,
+    percent: u8 = 0,
+    /// Why it failed.
+    message: []const u8 = "",
+    /// Part of the last batch started.
+    in_batch: bool = false,
+
+    /// `message` must outlive the state.
+    pub fn set(self: *State, status: Status, message: []const u8) void {
+        self.* = .{ .status = status, .message = message, .in_batch = self.in_batch };
+    }
+};
+
+/// Everything not completed joins the batch.
+pub fn start(rows: anytype) void {
+    for (rows) |*row| row.state = if (row.state.status == .completed) .{ .status = .completed } else .{ .in_batch = true };
+}
+
+pub fn cancel(rows: anytype) void {
+    for (rows) |*row| switch (row.state.status) {
+        .pending, .processing => if (row.state.in_batch) row.state.set(.cancelled, ""),
+        else => {},
+    };
+}
+
+/// What was done was for other settings, so do it again.
+pub fn restart(rows: anytype) void {
+    for (rows) |*row| row.state = .{};
+}
+
+pub const Counts = struct {
+    total: usize = 0,
+    completed: usize = 0,
+    failed: usize = 0,
+    cancelled: usize = 0,
+
+    pub fn left(self: Counts) usize {
+        return self.total - self.completed;
+    }
+};
+
+pub fn count(rows: anytype, which: enum { all, in_batch }) Counts {
+    var n: Counts = .{};
+    for (rows) |row| {
+        if (which == .in_batch and !row.state.in_batch) continue;
+        n.total += 1;
+        switch (row.state.status) {
+            .completed => n.completed += 1,
+            .failed => n.failed += 1,
+            .cancelled => n.cancelled += 1,
+            else => {},
+        }
+    }
+    return n;
+}
+
+const testing = std.testing;
+
+test "a retry takes only what is not completed" {
+    const Row = struct { state: State };
+    var rows = [_]Row{
+        .{ .state = .{ .status = .completed, .in_batch = true } },
+        .{ .state = .{ .status = .failed, .message = "why", .in_batch = true } },
+        .{ .state = .{} },
+    };
+    start(&rows);
+    try testing.expectEqual(State{ .status = .completed }, rows[0].state);
+    try testing.expectEqual(State{ .in_batch = true }, rows[1].state);
+    rows[1].state.set(.completed, "");
+    cancel(&rows);
+    try testing.expectEqual(Counts{ .total = 2, .completed = 1, .cancelled = 1 }, count(&rows, .in_batch));
+    try testing.expectEqual(@as(usize, 1), count(&rows, .all).left());
+}

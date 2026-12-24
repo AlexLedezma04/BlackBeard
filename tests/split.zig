@@ -15,12 +15,12 @@ const Recorder = struct {
     statuses: [8]split.Status = @splat(.pending),
 
     fn sink(self: *Recorder) split.Sink {
-        return .{ .ctx = self, .status = status };
+        return .{ .ctx = self, .send = send };
     }
 
-    fn status(ctx: *anyopaque, index: usize, value: split.Status) void {
+    fn send(ctx: *anyopaque, event: split.Event) void {
         const self: *Recorder = @ptrCast(@alignCast(ctx));
-        self.statuses[index] = value;
+        if (event == .status) self.statuses[event.status.index] = event.status.status;
     }
 
     fn expect(self: *const Recorder, statuses: []const split.Status) !void {
@@ -51,7 +51,22 @@ test "a failure is reported; tracks started before it still end" {
     defer outcome.deinit(testing.allocator);
     const nl = if (builtin.os.tag == .windows) "\r\n" else "\n";
     try testing.expectEqualStrings("Failed to split track 2 from a.flac: FFmpeg failed with exit code 3: first stdout line" ++ nl ++ "second stdout line" ++ nl ++ "an stderr line", outcome.failed);
-    try rec.expect(&.{ .done, .done, .failed });
+    try rec.expect(&.{ .completed, .completed, .failed });
+}
+
+test "a retry cuts only what is not done, and leaves no half-written file" {
+    var f: Fixture = try .init(&.{ "a.flac", "b.wav" });
+    defer f.deinit();
+    var rec: Recorder = .{};
+    var list = items(&f, "02 FAILME.flac", "gone.wav");
+    list[0].done = true;
+    // Its source may be in the trash already.
+    list[1].done = true;
+    const outcome = try split.split(testing.allocator, testing.io, fake, f.path("out"), &list, rec.sink());
+    defer outcome.deinit(testing.allocator);
+    try testing.expect(outcome == .failed);
+    try rec.expect(&.{ .pending, .pending, .failed });
+    try f.expectNamesIn("out", &.{});
 }
 
 test "two tracks with one output name are refused before any is cut" {
@@ -133,7 +148,7 @@ fn splitAndCheck(f: *Fixture, helpers: *const Helpers, c: Case) !void {
     for (c.starts, 0..) |start, i| {
         const t = track(@intCast(i + 1), titles[i], "Banda é", start, if (i + 1 < c.starts.len) c.starts[i + 1] else null);
         const fields: patterns.Fields = .{ .number = t.number, .title = t.title, .artist = t.artist };
-        const name = try patterns.render(a, fields, patterns.default.pattern, c.ext, .track);
+        const name = try patterns.render(a, fields, patterns.default.pattern, c.ext);
         try list.append(a, .{ .track = t, .output_name = name, .source = c.source });
     }
     // An encoder may pad its end.
@@ -165,7 +180,7 @@ fn splitAndCheck(f: *Fixture, helpers: *const Helpers, c: Case) !void {
         try testing.expectEqualStrings("Banda é", p.tag("artist") orelse return error.NoArtist);
         const number = p.tag("track") orelse return error.NoTrack;
         try testing.expectEqual(item.track.number, try std.fmt.parseInt(i32, number[0 .. std.mem.indexOfScalar(u8, number, '/') orelse number.len], 10));
-        try testing.expectEqual(.done, rec.statuses[i]);
+        try testing.expectEqual(.completed, rec.statuses[i]);
     }
 }
 

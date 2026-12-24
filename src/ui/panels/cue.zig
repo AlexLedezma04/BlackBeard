@@ -1,13 +1,9 @@
-//! The CUE Splitter panel. A load is a queue: the next CUE file loads only when
-//! no alert is open and no audio picker is waiting.
+//! The Split Album panel. A load is a queue: the next CUE file loads only when no
+//! audio picker is waiting.
 const std = @import("std");
-const theme = @import("../theme.zig");
-const canvas_zig = @import("../canvas.zig");
-const Rect = canvas_zig.Rect;
+const Rect = @import("../canvas.zig").Rect;
 const Ui = @import("../context.zig").Ui;
 const common = @import("../widgets/common.zig");
-const button = @import("../widgets/button.zig");
-const checkbox = @import("../widgets/checkbox.zig");
 const table_zig = @import("../widgets/table.zig");
 const message = @import("../widgets/message.zig");
 const find_replace = @import("../widgets/find_replace.zig");
@@ -20,12 +16,13 @@ const cue = @import("../../domains/cue/root.zig");
 const split = cue.split;
 const session_zig = cue.session;
 const user_patterns = cue.user_patterns;
+const batch = @import("../../jobs/batch.zig");
 const Jobs = @import("../../jobs/jobs.zig").Jobs;
 const fs = @import("../../fs/root.zig");
 const strings = @import("../../text/strings.zig");
 const names = @import("../../text/names.zig");
 
-const browse_tag = 1;
+const add_tag = 1;
 const audio_tag = 2;
 const output_tag = 3;
 
@@ -35,19 +32,15 @@ const audio_filters = [_]request.Filter{
     .{ .name = "All Files", .pattern = "*" },
 };
 
-const placeholder = "No CUE file loaded. Select a CUE file to see tracks.";
-const mark = "\u{2713}";
-const green: theme.Color = .hex(0x008000);
-const table_min_h = 250;
-const table_max_h = 400;
-const start_w = 180;
-const bottom_gap = 20;
+const table_min_h = 160;
+const name_col = 3;
+const nouns = [2][]const u8{ "track", "tracks" };
 
-const Action = enum { browse_cue, batch_rename, pattern, browse_output, clear, start };
+const Action = enum { add, pattern, rename, clear, start, cancel, output, drop_zone };
 const buttons = shared.Buttons(Action);
 
 /// Pattern Save and Delete open over the pattern dialog.
-const Modal = enum { confirm_clear, batch_rename, pattern, pattern_save, pattern_delete };
+const Modal = enum { confirm_clear, rename, pattern, pattern_save, pattern_delete };
 
 /// A CUE file whose audio was not found, while the audio picker is open.
 const Waiting = struct {
@@ -57,11 +50,15 @@ const Waiting = struct {
 };
 
 const Msg = union(enum) {
-    status: struct { index: usize, status: split.Status },
+    /// `why` is owned.
+    status: struct { index: usize, status: batch.Status, why: []u8 },
     finished: split.Outcome,
 
     pub fn deinit(self: Msg, gpa: std.mem.Allocator) void {
-        if (self == .finished) self.finished.deinit(gpa);
+        switch (self) {
+            .status => |s| gpa.free(s.why),
+            .finished => |outcome| outcome.deinit(gpa),
+        }
     }
 };
 
@@ -70,24 +67,24 @@ pub const Cue = struct {
     session: session_zig.Session,
     jobs: Jobs(Msg),
     frame_arena: std.heap.ArenaAllocator,
-    delete_originals: bool = true,
+    output: fs.OutputDir = .{},
+    trash_originals: bool = false,
     columns: [8]table_zig.Column = .{
-        .{ .title = "#", .width = 50, .min_width = 40 },
-        .{ .title = "Title", .width = 260, .min_width = 100 },
-        .{ .title = "Artist", .width = 180, .min_width = 80 },
-        .{ .title = "Output Filename", .width = 260, .min_width = 130, .editable = true },
-        .{ .title = "Source", .width = 80, .min_width = 64 },
-        .{ .title = "Start", .width = 80, .min_width = 56 },
-        .{ .title = "Duration", .width = 80, .min_width = 76 },
+        .{ .title = "#", .width = 36, .min_width = 32 },
+        .{ .title = "Title", .width = 150, .min_width = 100 },
+        .{ .title = "Artist", .width = 120, .min_width = 80 },
+        .{ .title = "New name", .width = 190, .min_width = 130, .editable = true },
+        .{ .title = "Audio file", .width = 110, .min_width = 80 },
+        .{ .title = "Start", .width = 56, .min_width = 56 },
+        .{ .title = "Length", .width = 84, .min_width = 84 },
         .{ .title = "Status", .width = 100, .min_width = 70 },
     },
     table: table_zig.Table = .{ .columns = &.{}, .fill = true },
 
     pending: std.ArrayList([]u8) = .empty,
-    first_cue: ?[]u8 = null,
     waiting: ?Waiting = null,
 
-    alerts: shared.Alerts = .{},
+    notice: shared.Notice = .{},
     modal: ?Modal = null,
     find_replace: find_replace.FindReplace = .{},
     pattern: pattern_dialog.PatternDialog = .{},
@@ -100,11 +97,6 @@ pub const Cue = struct {
     preset_names: [][]const u8 = &.{},
 
     splitting: bool = false,
-    split_count: usize = 0,
-    split_dir: []u8 = &.{},
-    /// Delete originals takes only these, never a CUE file loaded during the split.
-    split_sources: []split.Source = &.{},
-
     location: shared.PickLocation = .{},
     request: ?request.Request = null,
 
@@ -121,10 +113,9 @@ pub const Cue = struct {
         self.jobs.deinit();
         self.cancelLoad(gpa);
         self.closePattern(gpa);
-        self.alerts.deinit(gpa);
+        self.notice.deinit(gpa);
+        self.output.deinit(gpa);
         self.pending.deinit(gpa);
-        gpa.free(self.split_dir);
-        gpa.free(self.split_sources);
         self.location.free(gpa);
         self.session.deinit();
         self.table.deinit(gpa);
@@ -134,25 +125,25 @@ pub const Cue = struct {
         self.frame_arena.deinit();
     }
 
+    pub fn busy(self: *const Cue) bool {
+        return self.splitting;
+    }
+
     pub fn receive(self: *Cue, gpa: std.mem.Allocator, tag: u32, paths: []const []const u8) !void {
         if (tag != request.dropped) self.location.free(gpa);
         switch (tag) {
-            request.dropped => {
-                var cues: std.ArrayList([]const u8) = .empty;
-                defer cues.deinit(gpa);
-                for (paths) |p| if (isCue(p)) try cues.append(gpa, p);
-                if (cues.items.len == 0) return self.alerts.say(gpa, "No CUE Files", "No .cue files found in dropped items", .{});
-                try self.load(gpa, cues.items);
-            },
-            browse_tag => if (paths.len > 0) try self.load(gpa, paths),
+            request.dropped, add_tag => try self.load(gpa, paths),
             audio_tag => {
                 const w = self.waiting orelse return;
                 self.waiting = null;
                 defer freeWaiting(gpa, w);
-                if (paths.len == 0) return self.alerts.say(gpa, "No Audio File", "Skipped CUE file '{s}': {s}", .{ names.fileName(w.cue), w.why });
+                if (paths.len == 0) return self.notice.warn(gpa, "Skipped {s}: {s}", .{ names.fileName(w.cue), w.why });
                 try self.added(gpa, w.cue, paths[0], w.parsed);
             },
-            output_tag => if (paths.len > 0) try self.session.setOutputDir(paths[0]),
+            output_tag => if (paths.len > 0 and !self.splitting) {
+                try self.output.pick(gpa, paths[0]);
+                batch.restart(self.session.rows.items);
+            },
             else => {},
         }
     }
@@ -161,116 +152,94 @@ pub const Cue = struct {
         while (self.jobs.take()) |msg| {
             defer msg.deinit(gpa);
             switch (msg) {
-                .status => |s| if (s.index < self.session.rows.items.len) {
-                    self.session.rows.items[s.index].status = s.status;
-                },
+                .status => |s| try self.session.setStatus(s.index, s.status, s.why),
                 .finished => |outcome| try self.finished(gpa, outcome),
             }
         }
     }
 
-    /// Returns the page's height, which can be more than `area` has.
-    pub fn frame(self: *Cue, ui: *Ui, gpa: std.mem.Allocator, area: Rect) !f32 {
+    /// Returns where it ends, which can be below `r`.
+    pub fn body(self: *Cue, ui: *Ui, gpa: std.mem.Allocator, r: Rect) !f32 {
         _ = self.frame_arena.reset(.retain_capacity);
         try self.advance(gpa);
 
         const c = ui.canvas;
         const ctl_h = common.controlHeight(c);
-        const lab_h = c.lineHeight(.label);
-        const x = area.x + theme.metrics.page_pad_x;
-        const w = @max(0, area.w - 2 * theme.metrics.page_pad_x);
-        var y = area.y + theme.metrics.page_pad_y;
         const rows = self.session.rows.items.len;
         const idle = !self.splitting;
+        var y = r.y;
 
-        shared.heading(ui, x, &y, w, "Cue Splitter", "Split audio files using CUE sheets. The audio file must be in the same directory as the CUE file.");
+        shared.heading(ui, r, &y, "Split Album (CUE)", "Cut an album in one audio file into its tracks, using its CUE file.");
 
-        formLabel(ui, x, &y, w, "CUE File");
-        var bx = x;
-        if (buttons.push(ui, self, .browse_cue, &bx, y, "Browse...", .primary, idle)) {
-            self.request = .{ .pick = .{ .tag = browse_tag, .many = true, .filters = &cue_filters } };
-        }
-        y += ctl_h + 16;
-
-        formLabel(ui, x, &y, w, "Audio File (auto-detected)");
-        const summary = self.session.audioSummary(try self.frame_arena.allocator().alloc(u8, 64));
-        const mark_w = c.measure(mark, .h2);
-        shared.shownField(ui, .{ .x = x, .y = y, .w = @max(0, w - mark_w - 12), .h = ctl_h }, summary, "Will be auto-detected from CUE file", theme.text_secondary);
-        if (summary.len > 0) {
-            const mr: Rect = .{ .x = x + w - mark_w, .y = y, .w = mark_w, .h = ctl_h };
-            c.text(mr.x, common.textY(c, mr, .h2), mark, .h2, green);
-        }
-        y += ctl_h + 16;
-
-        const head: Rect = .{ .x = x, .y = y, .w = w, .h = ctl_h };
-        c.text(x, common.textY(c, head, .section), "Tracks", .section, theme.text_primary);
-        const count = self.print("{d} {s}", .{ rows, if (rows == 1) "track" else "tracks" });
-        c.text(x + c.measure("Tracks", .section) + 8, common.textY(c, head, .body), count, .body, theme.text_count);
-        const pattern_w = button.size(c, "Set Filename Pattern")[0];
-        const rename_w = button.size(c, "Batch Rename...")[0];
-        var rx = x + w - pattern_w - 8 - rename_w;
-        if (buttons.push(ui, self, .batch_rename, &rx, y, "Batch Rename...", .secondary, true)) self.openBatchRename(gpa);
-        if (buttons.push(ui, self, .pattern, &rx, y, "Set Filename Pattern", .secondary, rows > 0)) try self.openPattern(gpa);
+        var bx = r.x;
+        if (buttons.push(ui, self, .add, &bx, y, "Add CUE files\u{2026}", self.waiting == null)) self.pickCues();
+        if (buttons.push(ui, self, .clear, &bx, y, "Clear list", idle and rows > 0)) self.modal = .confirm_clear;
+        if (buttons.push(ui, self, .pattern, &bx, y, "File names\u{2026}", idle and rows > 0)) try self.openPattern(gpa);
+        if (buttons.push(ui, self, .rename, &bx, y, "Find and replace\u{2026}", idle and rows > 0)) self.openRename(gpa);
+        if (rows > 0) shared.rightLabel(ui, .{ .x = r.x, .y = y, .w = r.w, .h = ctl_h }, self.print("{d} {s}", .{ rows, shared.plural(rows, "track", "tracks") }));
         y += ctl_h + 12;
 
-        const check_h = checkbox.size(c, "")[1];
-        const below = 16 + lab_h + 8 + ctl_h + 28 + check_h + 28 + ctl_h + 28 + bottom_gap + theme.metrics.page_pad_y;
-        const table_h = std.math.clamp(area.y + area.h - below - y, table_min_h, table_max_h);
-        const table_r: Rect = .{ .x = x, .y = y, .w = w, .h = table_h };
-        self.table.columns = &self.columns;
-        if (try table_zig.table(ui, gpa, &self.table, table_r, .{ .ctx = self, .rows = rows, .cell = cell })) |edit| {
-            if (edit.col == 3) try self.session.setOutputName(edit.row, edit.text);
+        const below = 16 + shared.Output.height(c, true);
+        const table_r: Rect = .{ .x = r.x, .y = y, .w = r.w, .h = @max(table_min_h, r.y + r.h - below - y) };
+        if (rows == 0) {
+            if (shared.dropZone(ui, buttons.id(self, .drop_zone), table_r, "Drop CUE files here, or click to add them") and self.waiting == null) self.pickCues();
+        } else {
+            self.table.columns = &self.columns;
+            self.columns[name_col].editable = idle;
+            if (try table_zig.table(ui, gpa, &self.table, table_r, .{ .ctx = self, .rows = rows, .cell = cell })) |edit| {
+                if (idle) try self.session.setOutputName(edit.row, edit.text);
+            }
         }
-        if (rows == 0) shared.placeholder(ui, table_r, placeholder);
-        y += table_h + 16;
+        y += table_r.h + 16;
 
-        formLabel(ui, x, &y, w, "Output Directory");
-        const browse_w = button.size(c, "Browse...")[0];
-        shared.shownField(ui, .{ .x = x, .y = y, .w = @max(0, w - browse_w - 12), .h = ctl_h }, self.session.output_dir, "Select output folder", theme.text_primary);
-        var ox = x + w - browse_w;
-        if (buttons.push(ui, self, .browse_output, &ox, y, "Browse...", .primary, true)) self.pickOutput(gpa);
-        y += ctl_h + 28;
+        if (shared.Output.frame(ui, buttons.id(self, .output), r.x, &y, r.w, &self.output, &self.trash_originals, idle)) |action| switch (action) {
+            .change => self.request = .{ .pick = .{ .tag = output_tag, .folder = true, .location = self.location.set(gpa, self.env.io, self.output.path) } },
+            .open => self.request = .{ .open_folder = self.output.path },
+        };
+        return y;
+    }
 
-        const check_text = "Delete original files after split";
-        const cs = checkbox.size(c, check_text);
-        _ = checkbox.checkbox(ui, Ui.id(&self.delete_originals), .{ .x = x, .y = y, .w = cs[0], .h = cs[1] }, &self.delete_originals, check_text);
-        y += cs[1] + 28;
+    pub fn footer(self: *Cue, ui: *Ui, gpa: std.mem.Allocator, r: Rect) !void {
+        const n = batch.count(self.session.rows.items, .all);
+        var left = r;
+        const text = shared.startText(try self.frame_arena.allocator().alloc(u8, 96), "Split", nouns, n, self.trash_originals);
+        if (buttons.pullOne(ui, self, .start, &left, text, .primary, !self.splitting and n.left() > 0)) try self.start(gpa);
+        if (self.splitting and buttons.pullOne(ui, self, .cancel, &left, "Cancel", .secondary, true)) try self.cancel(gpa);
+        self.notice.frame(ui, left, self.shown());
+    }
 
-        const clear_w = button.size(c, "Clear All")[0];
-        const run_w = @max(start_w, button.size(c, "Start Split")[0]);
-        const ax = x + (w - (clear_w + 16 + run_w)) / 2;
-        if (buttons.act(ui, self, .clear, .{ .x = ax, .y = y, .w = clear_w, .h = ctl_h }, "Clear All", .secondary, idle)) self.modal = .confirm_clear;
-        if (buttons.act(ui, self, .start, .{ .x = ax + clear_w + 16, .y = y, .w = run_w, .h = ctl_h }, "Start Split", .primary, idle and self.session.isReady())) {
-            try self.start(gpa);
+    fn shown(self: *Cue) shared.Notice.Shown {
+        if (self.waiting) |w| return .{ .kind = .failed, .text = self.print("Choose the audio file for {s}. {s}", .{ names.fileName(w.cue), w.why }) };
+        if (self.splitting) {
+            const n = batch.count(self.session.rows.items, .in_batch);
+            return .{ .text = self.print("Splitting\u{2026} {d} of {d} done", .{ n.completed + n.failed, n.total }) };
         }
-
-        try self.showDialogs(ui, gpa);
-        return y + ctl_h + theme.metrics.page_pad_y - area.y;
+        return shared.failureOr(&self.notice, &self.table, self.session.rows.items);
     }
 
     fn load(self: *Cue, gpa: std.mem.Allocator, paths: []const []const u8) !void {
-        var any = false;
+        var skipped: std.ArrayList([]const u8) = .empty;
+        defer skipped.deinit(gpa);
         for (paths) |p| {
-            if (!isCue(p) or fs.stat(self.env.io, p) == null) continue;
+            if (!isCue(p) or !fs.isFile(self.env.io, p) or self.isLoaded(p)) {
+                try skipped.append(gpa, p);
+                continue;
+            }
             const copy = try gpa.dupe(u8, p);
             errdefer gpa.free(copy);
-            if (self.first_cue == null) {
-                self.first_cue = try gpa.dupe(u8, p);
-            }
             try self.pending.append(gpa, copy);
-            any = true;
         }
-        if (!any) try self.alerts.say(gpa, "Invalid CUE Files", "No valid .cue files found", .{});
+        try self.notice.skipped(gpa, skipped.items, "not a CUE file, or already in the list");
+    }
+
+    fn isLoaded(self: *const Cue, path: []const u8) bool {
+        for (self.pending.items) |p| if (std.mem.eql(u8, p, path)) return true;
+        for (self.session.sources.items) |source| if (std.mem.eql(u8, source.cue, path)) return true;
+        return if (self.waiting) |w| std.mem.eql(u8, w.cue, path) else false;
     }
 
     fn advance(self: *Cue, gpa: std.mem.Allocator) !void {
-        while (!self.alerts.open() and self.waiting == null) {
-            if (self.pending.items.len == 0) {
-                const first = self.first_cue orelse return;
-                defer gpa.free(first);
-                self.first_cue = null;
-                return self.session.finishLoad(self.env.io, first);
-            }
+        while (self.pending.items.len > 0 and self.waiting == null) {
             const path = self.pending.orderedRemove(0);
             defer gpa.free(path);
             try self.loadOne(gpa, path);
@@ -278,10 +247,9 @@ pub const Cue = struct {
     }
 
     fn loadOne(self: *Cue, gpa: std.mem.Allocator, path: []const u8) !void {
-        const name = names.fileName(path);
         const text = cue.read.read(gpa, self.env.io, path) catch |err| switch (err) {
             error.OutOfMemory => return err,
-            else => return self.alerts.say(gpa, self.print("Error Loading {s}", .{name}), "Failed to load: {s}", .{@errorName(err)}),
+            else => return self.notice.warn(gpa, "Could not read {s}: {s}", .{ names.fileName(path), @errorName(err) }),
         };
         defer gpa.free(text);
         var parsed = try cue.parser.parse(gpa, text);
@@ -303,18 +271,14 @@ pub const Cue = struct {
     }
 
     fn added(self: *Cue, gpa: std.mem.Allocator, path: []const u8, audio: []const u8, parsed: cue.parser.Parsed) !void {
+        if (self.session.sources.items.len == 0) try self.output.follow(gpa, path);
         try self.session.add(path, audio, parsed.tracks);
-        if (parsed.warnings.len == 0) return;
-        const text = try std.mem.join(gpa, "\n", parsed.warnings);
-        defer gpa.free(text);
-        try self.alerts.say(gpa, self.print("Parse Warnings \u{2014} {s}", .{names.fileName(path)}), "{s}", .{text});
+        for (parsed.warnings) |text| try self.notice.warn(gpa, "{s}: {s}", .{ names.fileName(path), text });
     }
 
     fn cancelLoad(self: *Cue, gpa: std.mem.Allocator) void {
         for (self.pending.items) |p| gpa.free(p);
         self.pending.clearRetainingCapacity();
-        if (self.first_cue) |f| gpa.free(f);
-        self.first_cue = null;
         if (self.waiting) |w| freeWaiting(gpa, w);
         self.waiting = null;
     }
@@ -323,30 +287,29 @@ pub const Cue = struct {
         self.request = .{ .pick = .{ .tag = audio_tag, .filters = &audio_filters, .location = self.location.set(gpa, self.env.io, std.fs.path.dirname(cue_path) orelse "") } };
     }
 
-    fn pickOutput(self: *Cue, gpa: std.mem.Allocator) void {
-        const first = if (self.session.sources.items.len > 0) self.session.sources.items[0].cue else "";
-        self.request = .{ .pick = .{ .tag = output_tag, .folder = true, .location = self.location.set(gpa, self.env.io, std.fs.path.dirname(first) orelse "") } };
+    fn pickCues(self: *Cue) void {
+        self.request = .{ .pick = .{ .tag = add_tag, .many = true, .filters = &cue_filters } };
     }
 
     fn start(self: *Cue, gpa: std.mem.Allocator) !void {
-        const tools = self.env.ffmpeg orelse return self.alerts.say(gpa, "Error", "{s}", .{self.env.ffmpeg_missing});
+        const tools = self.env.ffmpeg orelse return self.notice.say(gpa, .failed, "{s}", .{self.env.ffmpeg_missing});
         const items = try self.session.splitItems(gpa);
-        var job_items = true;
-        defer if (job_items) gpa.free(items);
-        const out_dir = try gpa.dupe(u8, self.session.output_dir);
-        defer if (job_items) gpa.free(out_dir);
-        gpa.free(self.split_dir);
-        self.split_dir = &.{};
-        self.split_dir = try gpa.dupe(u8, self.session.output_dir);
-        self.jobs.start(splitJob, .{ self, gpa, tools, out_dir, items }) catch |err| {
-            return self.alerts.say(gpa, "Error", "An error occurred: {s}", .{@errorName(err)});
-        };
-        job_items = false;
-        self.split_count = items.len;
-        gpa.free(self.split_sources);
-        self.split_sources = &.{};
-        self.split_sources = try self.session.originals(gpa);
+        errdefer gpa.free(items);
+        const out_dir = try gpa.dupe(u8, self.output.path);
+        errdefer gpa.free(out_dir);
+        try self.jobs.start(splitJob, .{ self, gpa, tools, out_dir, items });
+        batch.start(self.session.rows.items);
+        self.notice.clear();
         self.splitting = true;
+    }
+
+    fn cancel(self: *Cue, gpa: std.mem.Allocator) !void {
+        self.jobs.cancel();
+        try self.poll(gpa);
+        // It may have ended just before.
+        if (!self.splitting) return;
+        batch.cancel(self.session.rows.items);
+        try self.finished(gpa, .done);
     }
 
     /// Owns `out_dir` and `items`; the strings live in the session.
@@ -355,7 +318,7 @@ pub const Cue = struct {
             gpa.free(out_dir);
             gpa.free(items);
         }
-        const sink: split.Sink = .{ .ctx = self, .status = postStatus };
+        const sink: split.Sink = .{ .ctx = self, .send = post };
         const outcome = split.split(gpa, self.jobs.io, tools, out_dir, items, sink) catch |err| {
             if (err == error.Canceled) return error.Canceled;
             // Out of memory, an empty message still ends the split.
@@ -366,73 +329,62 @@ pub const Cue = struct {
         self.jobs.post(.{ .finished = outcome });
     }
 
-    fn postStatus(ctx: *anyopaque, index: usize, status: split.Status) void {
+    fn post(ctx: *anyopaque, event: batch.Event) void {
         const self: *Cue = @ptrCast(@alignCast(ctx));
-        self.jobs.post(.{ .status = .{ .index = index, .status = status } });
+        const gpa = self.jobs.mailbox.allocator;
+        switch (event) {
+            // A track is too short to need it.
+            .progress => {},
+            .status => |s| self.jobs.post(.{ .status = .{ .index = s.index, .status = s.status, .why = gpa.dupe(u8, s.message) catch &[_]u8{} } }),
+        }
     }
 
     fn finished(self: *Cue, gpa: std.mem.Allocator, outcome: split.Outcome) !void {
         self.splitting = false;
-        switch (outcome) {
-            .failed => |why| try self.alerts.say(gpa, "Error", "An error occurred: {s}", .{why}),
-            .done => {
-                if (self.delete_originals) {
-                    const failed = try split.deleteOriginals(gpa, self.env.io, self.split_sources);
-                    defer gpa.free(failed);
-                    if (failed.len > 0) {
-                        const list = try std.mem.join(gpa, "\n", failed);
-                        defer gpa.free(list);
-                        try self.alerts.say(gpa, "Cleanup", "Could not delete some files:\n{s}", .{list});
-                    }
-                }
-                try self.alerts.say(gpa, "Success", "Successfully split {d} tracks!\n\nOutput: {s}", .{ self.split_count, self.split_dir });
-            },
-        }
+        const n = batch.count(self.session.rows.items, .in_batch);
+        // With no failed track, it could not start.
+        if (outcome == .failed and n.failed == 0) return self.notice.say(gpa, .failed, "{s}", .{outcome.failed});
+        try self.notice.ended(gpa, "Split", nouns, n);
+        if (!self.trash_originals) return;
+        const sources = try self.session.finished(gpa);
+        defer gpa.free(sources);
+        try shared.moveToTrash(gpa, self.env.io, self.env.trash, sources, &self.notice);
     }
 
-    fn showDialogs(self: *Cue, ui: *Ui, gpa: std.mem.Allocator) !void {
+    pub fn dialogs(self: *Cue, ui: *Ui, gpa: std.mem.Allocator) !void {
         if (self.modal) |m| try self.showModal(ui, gpa, m);
-        self.alerts.show(ui, gpa);
+        self.notice.dialog(ui, self.shown());
     }
 
     fn showModal(self: *Cue, ui: *Ui, gpa: std.mem.Allocator, m: Modal) !void {
         const id = Ui.id(&self.modal);
         switch (m) {
             .confirm_clear => {
-                const yes = message.confirm(ui, id, "Clear All", "Clear all loaded tracks, selected files, and output settings?") orelse return;
+                const yes = message.confirm(ui, id, "Clear the list?", "The files stay on disk.", "Clear list") orelse return;
                 self.modal = null;
                 if (yes) self.clearAll(gpa);
             },
-            .batch_rename => {
+            .rename => {
                 const result = try find_replace.findReplace(ui, gpa, &self.find_replace) orelse return;
                 self.modal = null;
-                switch (result) {
-                    .cancel => {},
-                    .apply => |r| {
-                        if (strings.isBlank(r.find)) return self.alerts.say(gpa, "Find text required", "Enter text to find.", .{});
-                        const n = try self.session.batchRename(r.find, r.replace);
-                        try self.alerts.say(gpa, "Batch Rename", "Updated {d} track name(s).", .{n});
-                    },
-                }
+                const edit = result orelse return;
+                const n = try self.session.batchRename(edit);
+                try self.notice.say(gpa, .info, "Changed {d} {s}.", .{ n, shared.plural(n, "name", "names") });
             },
             .pattern, .pattern_save, .pattern_delete => try self.showPattern(ui, gpa, m),
         }
     }
 
-    fn openBatchRename(self: *Cue, gpa: std.mem.Allocator) void {
-        if (self.session.rows.items.len == 0) {
-            self.alerts.say(gpa, "No Tracks", "Load a CUE file first.", .{}) catch {};
-            return;
-        }
-        self.find_replace.deinit(gpa);
-        self.find_replace = .{};
-        self.modal = .batch_rename;
+    fn openRename(self: *Cue, gpa: std.mem.Allocator) void {
+        self.find_replace.reset(gpa);
+        self.modal = .rename;
     }
 
     fn clearAll(self: *Cue, gpa: std.mem.Allocator) void {
         self.cancelLoad(gpa);
         self.session.clear();
         self.table.selected.unsetAll();
+        self.notice.clear();
     }
 
     /// The patterns are read again each time.
@@ -489,7 +441,7 @@ pub const Cue = struct {
     fn showPattern(self: *Cue, ui: *Ui, gpa: std.mem.Allocator, m: Modal) !void {
         const preview = try self.session.preview(self.frame_arena.allocator(), self.pattern.pattern.editor.text.items);
         const can_delete = self.user.?.isUser(self.selectedPreset().name);
-        const action = try pattern_dialog.patternDialog(ui, gpa, &self.pattern, self.preset_names, preview, can_delete);
+        const action = try pattern_dialog.patternDialog(ui, gpa, &self.pattern, self.preset_names, &cue.patterns.tokens, preview, can_delete);
         switch (m) {
             .pattern => if (action) |a| switch (a) {
                 .preset_changed => try self.pattern.pattern.editor.set(gpa, self.selectedPreset().pattern),
@@ -503,7 +455,7 @@ pub const Cue = struct {
                 .delete => self.modal = .pattern_delete,
             },
             .pattern_save => {
-                const result = try prompt.prompt(ui, gpa, &self.save_prompt, "Save Pattern", "Save This Pattern As", "Preset name:") orelse return;
+                const result = try prompt.prompt(ui, gpa, &self.save_prompt, "Save as preset", "Keeps this pattern for other albums.", "Name") orelse return;
                 self.modal = .pattern;
                 switch (result) {
                     .cancel => {},
@@ -512,8 +464,7 @@ pub const Cue = struct {
             },
             .pattern_delete => {
                 const name = self.selectedPreset().name;
-                const question = self.print("Delete preset '{s}'?", .{name});
-                const yes = message.confirm(ui, Ui.id(&self.preset_names), "Confirmation", question) orelse return;
+                const yes = message.confirm(ui, Ui.id(&self.preset_names), "Delete preset?", self.print("\"{s}\" will be gone for good.", .{name}), "Delete") orelse return;
                 self.modal = .pattern;
                 if (yes) try self.deletePattern(gpa, name);
             },
@@ -522,24 +473,24 @@ pub const Cue = struct {
     }
 
     fn savePattern(self: *Cue, gpa: std.mem.Allocator, name: []const u8) !void {
-        if (self.load_error) |err| return self.alerts.say(gpa, "Error", "Could not save pattern: {s}", .{@errorName(err)});
+        if (self.load_error) |err| return self.notice.alert(gpa, "Could not save pattern: {s}", .{@errorName(err)});
         const user = &self.user.?;
         user.put(name, self.pattern.pattern.editor.text.items) catch |err| switch (err) {
-            error.Required => return self.alerts.say(gpa, "Error", "Could not save pattern: {s}", .{user_patterns.required_message}),
+            error.Required => return self.notice.alert(gpa, "Could not save pattern: {s}", .{user_patterns.required_message}),
             else => return err,
         };
         user.save(self.env.io, self.env.patterns_path) catch |err| {
-            return self.alerts.say(gpa, "Error", "Could not save pattern: {s}", .{@errorName(err)});
+            return self.notice.alert(gpa, "Could not save pattern: {s}", .{@errorName(err)});
         };
         try self.reloadPresets(gpa, strings.trim(name));
     }
 
     fn deletePattern(self: *Cue, gpa: std.mem.Allocator, name: []const u8) !void {
-        if (self.load_error) |err| return self.alerts.say(gpa, "Error", "Could not delete pattern: {s}", .{@errorName(err)});
+        if (self.load_error) |err| return self.notice.alert(gpa, "Could not delete pattern: {s}", .{@errorName(err)});
         const user = &self.user.?;
         if (user.remove(name)) {
             user.save(self.env.io, self.env.patterns_path) catch |err| {
-                return self.alerts.say(gpa, "Error", "Could not delete pattern: {s}", .{@errorName(err)});
+                return self.notice.alert(gpa, "Could not delete pattern: {s}", .{@errorName(err)});
             };
         }
         try self.reloadPresets(gpa, null);
@@ -558,27 +509,13 @@ pub const Cue = struct {
             1 => .{ .text = r.track.title },
             2 => .{ .text = r.track.artist },
             3 => .{ .text = r.output_name },
-            4 => .{ .text = r.label },
+            4 => .{ .text = names.fileName(r.source) },
             5 => .{ .text = session_zig.formatSeconds(buf, r.track.start) },
             6 => .{ .text = session_zig.durationText(buf, r.track) },
-            else => .{ .text = r.status.text(), .color = statusColor(r.status) },
+            else => shared.statusCell(r.state, buf),
         };
     }
 };
-
-pub fn statusColor(status: split.Status) theme.Color {
-    return switch (status) {
-        .pending => theme.status_pending,
-        .processing => theme.status_info,
-        .done => theme.status_done,
-        .failed => theme.status_failed,
-    };
-}
-
-fn formLabel(ui: *Ui, x: f32, y: *f32, w: f32, text: []const u8) void {
-    shared.line(ui, x, y, w, text, .label, theme.text_primary);
-    y.* += 8;
-}
 
 fn isCue(path: []const u8) bool {
     return std.ascii.endsWithIgnoreCase(names.fileName(path), ".cue");
@@ -605,28 +542,34 @@ const Harness = @import("testing.zig").Harness(Cue);
 fn open(h: *Harness) !void {
     const f: Fixture = try .init(&.{ "a.flac", "b.wav", "notes.txt" });
     h.init(f, undefined);
-    h.p = .init(testing.allocator, .{ .io = testing.io, .patterns_path = h.f.path("config/filename-patterns.zon"), .ffmpeg_missing = "FFmpeg is missing." });
+    h.p = .init(testing.allocator, .{ .io = testing.io, .trash = @import("testing.zig").trash, .patterns_path = h.f.path("config/filename-patterns.zon"), .ffmpeg_missing = "FFmpeg is missing." });
     try h.write("a.cue", sheet("a.flac"));
     try h.write("b_side.cue", sheet("b.wav"));
     try h.write("lost.cue", sheet("gone.flac"));
 }
 
-test "a dropped CUE file fills the table, the audio field and the output folder" {
+test "a dropped CUE file fills the table and the output folder" {
     var h: Harness = undefined;
     try open(&h);
     defer h.deinit();
+    try h.run();
+    try testing.expect(h.drawn("Drop CUE files here, or click to add them"));
     try h.give(request.dropped, &.{ "a.cue", "notes.txt" });
 
+    for ([_][]const u8{ "2 tracks", "a.flac", "01 - One.flac", "3:20", "Until end", "Waiting", "Split 2 tracks", h.f.root }) |s| try testing.expect(h.drawn(s));
+    try testing.expect(h.drawn("Skipped 1 file (not a CUE file, or already in the list): notes.txt"));
+}
+
+test "a CUE file without its audio asks for it, and says so when skipped" {
+    var h: Harness = undefined;
+    try open(&h);
+    defer h.deinit();
+    try h.give(request.dropped, &.{ "lost.cue", "a.cue" });
+    try testing.expectEqual(audio_tag, h.p.request.?.pick.tag);
+    try testing.expect(std.mem.startsWith(u8, h.p.shown().text, "Choose the audio file for lost.cue."));
+    try h.give(audio_tag, &.{});
+    try testing.expect(std.mem.startsWith(u8, h.p.shown().text, "Skipped lost.cue: "));
     try testing.expect(h.drawn("2 tracks"));
-    try testing.expect(h.drawn("a.flac"));
-    try testing.expect(h.drawn(mark));
-    try testing.expect(h.drawn("1 - One.flac"));
-    try testing.expect(h.drawn("3:20"));
-    try testing.expect(h.drawn("Until end"));
-    try testing.expect(h.drawn("Pending"));
-    try testing.expectEqualStrings(h.f.root, h.p.session.output_dir);
-    try testing.expect(h.drawn(h.f.root));
-    try testing.expect(h.p.session.isReady());
 }
 
 test "a broken patterns file is never overwritten" {
@@ -637,52 +580,68 @@ test "a broken patterns file is never overwritten" {
     try h.write("config/filename-patterns.zon", "not zon");
     try h.give(request.dropped, &.{"a.cue"});
 
-    try h.click("Set Filename Pattern");
-    try h.click("Save This Pattern As...");
+    try h.click("File names\u{2026}");
+    try h.click("Save as preset\u{2026}");
     try h.p.save_prompt.field.editor.set(testing.allocator, "Mine");
     try h.click("OK");
-    try testing.expect(h.p.alerts.items.items.len == 1);
-    try testing.expect(std.mem.startsWith(u8, h.p.alerts.items.items[0].text, "Could not save pattern: "));
+    try testing.expect(h.p.notice.details);
+    try testing.expect(std.mem.startsWith(u8, h.p.notice.shown().text, "Could not save pattern: "));
     try testing.expectEqualStrings("not zon", try h.f.read("config/filename-patterns.zon"));
 }
 
-test "a split's messages: statuses, then cleanup and the summary" {
+test "a token button adds its token to the pattern" {
     var h: Harness = undefined;
     try open(&h);
     defer h.deinit();
     try h.give(request.dropped, &.{"a.cue"});
-    h.p.splitting = true;
-    h.p.split_count = 2;
-    h.p.split_dir = try testing.allocator.dupe(u8, "/out");
-    h.p.split_sources = try h.p.session.originals(testing.allocator);
-    try h.give(request.dropped, &.{"b_side.cue"});
-
-    h.p.jobs.post(.{ .status = .{ .index = 0, .status = .done } });
-    h.p.jobs.post(.{ .status = .{ .index = 1, .status = .failed } });
-    h.p.jobs.post(.{ .finished = .done });
-    try h.p.poll(testing.allocator);
-    try h.run();
-
-    try testing.expect(!h.p.splitting);
-    try testing.expectEqual(split.Status.done, h.p.session.rows.items[0].status);
-    try testing.expectEqual(split.Status.failed, h.p.session.rows.items[1].status);
-    try testing.expect(fs.stat(testing.io, h.f.path("a.cue")) == null);
-    try testing.expect(fs.stat(testing.io, h.f.path("a.flac")) == null);
-    try testing.expect(fs.isFile(testing.io, h.f.path("b_side.cue")));
-    try testing.expect(fs.isFile(testing.io, h.f.path("b.wav")));
-    try testing.expectEqual(@as(usize, 1), h.p.alerts.items.items.len);
-    try testing.expectEqualStrings("Success", h.p.alerts.items.items[0].title);
-    try testing.expectEqualStrings("Successfully split 2 tracks!\n\nOutput: /out", h.p.alerts.items.items[0].text);
+    try h.click("File names\u{2026}");
+    try h.click("Artist");
+    try h.click("Apply");
+    try testing.expectEqualStrings("01 - OneArtist.flac", h.p.session.rows.items[0].output_name);
 }
 
-test "a failed split shows its error" {
+/// The first CUE file's tracks end as `statuses` say.
+fn endSplit(h: *Harness, statuses: [2]batch.Status, outcome: split.Outcome) !void {
+    batch.start(h.p.session.rows.items);
+    h.p.splitting = true;
+    for (statuses, 0..) |status, i| {
+        h.p.jobs.post(.{ .status = .{ .index = i, .status = status, .why = try testing.allocator.dupe(u8, if (status == .failed) "boom" else "") } });
+    }
+    h.p.jobs.post(.{ .finished = outcome });
+    try h.p.poll(testing.allocator);
+    try h.run();
+}
+
+test "originals stay unless asked, and a CUE file added meanwhile always does" {
     var h: Harness = undefined;
     try open(&h);
     defer h.deinit();
+    try h.give(request.dropped, &.{"a.cue"});
+    try endSplit(&h, .{ .completed, .completed }, .done);
+    try testing.expect(h.drawn("Split 2 tracks."));
+    try testing.expect(fs.isFile(testing.io, h.f.path("a.cue")));
+
+    batch.restart(h.p.session.rows.items);
+    h.p.trash_originals = true;
+    batch.start(h.p.session.rows.items);
+    try h.give(request.dropped, &.{"b_side.cue"});
     h.p.splitting = true;
-    h.p.jobs.post(.{ .finished = .{ .failed = try testing.allocator.dupe(u8, "Failed to split track 1 from a.flac: boom") } });
+    for (0..2) |i| h.p.jobs.post(.{ .status = .{ .index = i, .status = .completed, .why = &.{} } });
+    h.p.jobs.post(.{ .finished = .done });
     try h.p.poll(testing.allocator);
-    try h.run();
-    try testing.expect(!h.p.splitting);
-    try testing.expectEqualStrings("An error occurred: Failed to split track 1 from a.flac: boom", h.p.alerts.items.items[0].text);
+    for ([_][]const u8{ "a.cue", "a.flac" }) |name| try testing.expect(!fs.isFile(testing.io, h.f.path(name)));
+    for ([_][]const u8{ "b_side.cue", "b.wav" }) |name| try testing.expect(fs.isFile(testing.io, h.f.path(name)));
+}
+
+test "a failed track says why, and keeps the originals" {
+    var h: Harness = undefined;
+    try open(&h);
+    defer h.deinit();
+    h.p.trash_originals = true;
+    try h.give(request.dropped, &.{"a.cue"});
+    try endSplit(&h, .{ .completed, .failed }, .{ .failed = try testing.allocator.dupe(u8, "boom") });
+    try testing.expect(h.drawn("Split 1 of 2 tracks. 1 failed: select it to see why."));
+    try h.click("Failed");
+    try testing.expect(h.drawn("Track 2: boom"));
+    try testing.expect(fs.isFile(testing.io, h.f.path("a.flac")));
 }

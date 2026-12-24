@@ -5,6 +5,7 @@ const AudioFormat = @import("../../media/formats.zig").AudioFormat;
 const MediaInfo = @import("../../media/probe.zig").MediaInfo;
 const config_zig = @import("config.zig");
 const Config = config_zig.Config;
+const args = @import("args.zig");
 
 pub const Error = error{OutOfMemory};
 
@@ -13,13 +14,15 @@ pub const Task = struct {
     format: AudioFormat,
     info: ?MediaInfo,
     config: Config,
+    /// The output has a name of its own.
+    renamed: bool = false,
 };
 
 pub fn task(arena: std.mem.Allocator, io: std.Io, t: Task) Error!?[]const u8 {
     if (try sourceFile(arena, io, t.path)) |why| return why;
-    if (outputFormat(t.config.format)) |why| return why;
     if (try noUpgrade(arena, t.config, t.info)) |why| return why;
-    return try lossyToLossless(arena, t);
+    if (try lossyToLossless(arena, t)) |why| return why;
+    return nothingToDo(arena, t);
 }
 
 pub fn sourceFile(arena: std.mem.Allocator, io: std.Io, path: []const u8) Error!?[]const u8 {
@@ -37,17 +40,6 @@ pub fn outputDirectory(arena: std.mem.Allocator, io: std.Io, path: []const u8) E
     return null;
 }
 
-/// Reachable when the settings were synced from a queue of these.
-fn outputFormat(f: AudioFormat) ?[]const u8 {
-    return switch (f) {
-        .ape => "APE format is not supported as output. FFmpeg can only decode APE files, not encode to APE. Please choose another format like FLAC for lossless compression.",
-        .dsf, .dff => "DSF/DFF output is only available through SACD ISO extraction. Select a standard audio format like FLAC, WAV, or MP3.",
-        .ogg => "OGG output is not supported. Select a lossy format like MP3 or AAC instead.",
-        .aob, .mlp => "AOB/MLP output is not supported. Select a standard audio format like FLAC, WAV, or MP3.",
-        else => null,
-    };
-}
-
 fn noUpgrade(arena: std.mem.Allocator, c: Config, info: ?MediaInfo) Error!?[]const u8 {
     const i = info orelse return null;
     if (c.sample_rate) |to| if (i.sample_rate) |from| if (to > from)
@@ -59,6 +51,12 @@ fn noUpgrade(arena: std.mem.Allocator, c: Config, info: ?MediaInfo) Error!?[]con
         return try std.fmt.allocPrint(arena, "Cannot upmix channels from {f} to {f}. Upmixing does not improve quality. Original: {f}", .{ was, config_zig.channelsLabel(to), was });
     };
     return null;
+}
+
+/// Converting would give the same file back.
+fn nothingToDo(arena: std.mem.Allocator, t: Task) Error!?[]const u8 {
+    if (t.renamed or t.format != t.config.format or !args.canCopy(t.config, t.info)) return null;
+    return try std.fmt.allocPrint(arena, "Already {f} with these settings, so there is nothing to convert", .{upper(t.format)});
 }
 
 /// An `.m4a` whose codec is known and is not ALAC is lossy too.

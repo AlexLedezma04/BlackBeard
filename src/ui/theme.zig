@@ -16,21 +16,23 @@ pub const bg_secondary: Color = .hex(0x252525);
 pub const bg_tertiary: Color = .hex(0x2d2d2d);
 pub const bg_elevated: Color = .hex(0x323232);
 pub const accent_primary: Color = .hex(0x6b6b6b);
-pub const accent_hover: Color = .hex(0x7a7a7a);
+/// The one main button of a page.
+pub const action: Color = .hex(0x1976d2);
+pub const action_hover: Color = .hex(0x1565c0);
+pub const action_pressed: Color = .hex(0x0d47a1);
+pub const focus: Color = .hex(0x64b5f6);
 pub const text_primary: Color = .hex(0xe5e5e5);
 pub const text_secondary: Color = .hex(0xa1a1a1);
-pub const text_muted: Color = .hex(0x737373);
-pub const text_count: Color = .hex(0x808080);
+pub const text_muted: Color = .hex(0x969696);
+pub const text_disabled: Color = .hex(0x737373);
 pub const border: Color = .hex(0x404040);
 pub const border_subtle: Color = .hex(0x2d2d2d);
 pub const white: Color = .hex(0xffffff);
 
 pub const status_info: Color = .hex(0x2196f3);
-pub const status_error: Color = .hex(0xff0000);
 pub const status_done: Color = .hex(0x4caf50);
-pub const status_failed: Color = .hex(0xf44336);
+pub const status_failed: Color = .hex(0xff6659);
 pub const status_warning: Color = .hex(0xff9800);
-pub const status_pending: Color = .hex(0x757575);
 
 pub const metrics = struct {
     pub const button_pad_x = 20;
@@ -48,7 +50,8 @@ pub const metrics = struct {
     pub const nav_pad_y = 12;
     pub const nav_marker = 3;
     pub const page_pad_x = 32;
-    pub const page_pad_y = 40;
+    pub const page_pad_y = 28;
+    pub const footer_pad_y = 16;
 };
 
 pub const Size = enum {
@@ -62,7 +65,7 @@ pub const Size = enum {
 
     pub fn units(self: Size) f32 {
         return switch (self) {
-            .h1 => 32,
+            .h1 => 24,
             .h2 => 20,
             .h3 => 16,
             .section => 18,

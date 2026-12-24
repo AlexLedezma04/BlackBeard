@@ -6,21 +6,32 @@ const Ui = @import("../context.zig").Ui;
 const Canvas = canvas_zig.Canvas;
 const Rect = canvas_zig.Rect;
 
-pub const Status = enum { info, err };
-
 pub fn label(ui: *Ui, r: Rect, s: []const u8, size: theme.Size, color: theme.Color) void {
     const c = ui.canvas;
     c.clip(r);
-    c.text(r.x, common.textY(c, r, size), s, size, color);
+    if (fitted(c, r, s, size, color) and ui.hover(r)) ui.tip = s;
     c.clip(null);
 }
 
-pub fn status(ui: *Ui, r: Rect, s: []const u8, kind: Status) void {
-    const color = switch (kind) {
-        .info => theme.status_info,
-        .err => theme.status_error,
-    };
-    label(ui, r, s, .body, color);
+const ellipsis = "\u{2026}";
+
+/// Cuts `s` with "\u{2026}" when it is wider than `r`. True when it did.
+pub fn fitted(c: Canvas, r: Rect, s: []const u8, size: theme.Size, color: theme.Color) bool {
+    const y = common.textY(c, r, size);
+    if (c.measure(s, size) <= r.w) {
+        c.text(r.x, y, s, size, color);
+        return false;
+    }
+    const room = r.w - c.measure(ellipsis, size);
+    var end: usize = 0;
+    while (end < s.len) {
+        const next = @min(s.len, end + (std.unicode.utf8ByteSequenceLength(s[end]) catch 1));
+        if (c.measure(s[0..next], size) > room) break;
+        end = next;
+    }
+    c.text(r.x, y, s[0..end], size, color);
+    c.text(r.x + c.measure(s[0..end], size), y, ellipsis, size, color);
+    return true;
 }
 
 /// Breaks at spaces and '\n'; a word wider than `width` gets its own line.

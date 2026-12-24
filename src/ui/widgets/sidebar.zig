@@ -26,7 +26,7 @@ pub fn sidebar(ui: *Ui, id: Id, r: Rect, labels: []const []const u8, active: usi
     for (labels, 0..) |text, i| {
         const entry: Rect = .{ .x = r.x, .y = y, .w = r.w - m.border, .h = h };
         y += h;
-        if (ui.click(Ui.child(id, i), entry)) clicked = i;
+        if (ui.activate(Ui.child(id, i), entry)) clicked = i;
         const hovered = ui.hover(entry);
         if (i == active) {
             c.fillRect(entry, theme.bg_tertiary);
@@ -36,6 +36,7 @@ pub fn sidebar(ui: *Ui, id: Id, r: Rect, labels: []const []const u8, active: usi
         }
         const color = if (i == active) theme.text_primary else if (hovered) theme.text_secondary else theme.text_muted;
         label.label(ui, .{ .x = entry.x + m.nav_pad_x, .y = entry.y, .w = entry.w - m.nav_pad_x, .h = entry.h }, text, .nav, color);
+        ui.focusRing(Ui.child(id, i), entry);
     }
     return clicked;
 }

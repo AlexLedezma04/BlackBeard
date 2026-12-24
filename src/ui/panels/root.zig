@@ -1,5 +1,5 @@
-//! One panel per tool. All have `frame`, `receive`, `deinit` and `request`;
-//! those with jobs have `poll`.
+//! One panel per tool. All have `init`, `deinit`, `receive`, `poll`, `busy` and
+//! `request`, and draw with `body`, `footer` and `dialogs` on `shared.page`.
 
 pub const convert = @import("convert.zig");
 pub const cue = @import("cue.zig");

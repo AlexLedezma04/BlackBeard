@@ -1,4 +1,4 @@
-//! CUE Splitter.
+//! Split Album.
 
 pub const parser = @import("parser.zig");
 pub const patterns = @import("patterns.zig");

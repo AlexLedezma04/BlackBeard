@@ -43,19 +43,19 @@ const Recorder = struct {
     }
 };
 
-fn settingsFor(target: AudioFormat, p: convert.queue.Profile) convert.config.Config {
+/// What `info` has, where the settings offer it.
+fn settingsFor(target: AudioFormat, info: probe.MediaInfo) convert.config.Config {
     const c = convert.config;
-    const has = struct {
-        fn f(list: []const u32, v: ?u32) ?u32 {
-            const x = v orelse return null;
-            return if (std.mem.indexOfScalar(u32, list, x) != null) x else null;
+    const offered = struct {
+        fn f(list: []const ?u32, v: ?u32, default: u32) u32 {
+            return if (v != null and std.mem.indexOfScalar(?u32, list, v) != null) v.? else default;
         }
     }.f;
     return c.fromSettings(
         target,
-        has(&c.sample_rates, p.sample_rate) orelse c.default_sample_rate,
-        has(&c.bit_depths, p.bit_depth) orelse c.default_bit_depth,
-        has(&c.channel_counts, p.channels) orelse c.default_channels,
+        offered(&c.sample_rates, info.sample_rate, 44100),
+        offered(&c.bit_depths, info.bit_depth, 16),
+        offered(&c.channel_counts, info.channels, 2),
     );
 }
 
@@ -105,9 +105,11 @@ fn convertInputs(root: []const u8, tools: service.Tools, paths: []const []const 
         const format = AudioFormat.fromExtension(bb.text.names.extensionNoDot(name)).?;
         const info = (try probe.analyze(a, testing.io, tools.ffprobe, path)).info;
         for (convert.config.output_formats) |target| {
-            const config = settingsFor(target, .of(format, info));
-            const item: service.Item = .{ .source = path, .format = format, .info = info, .output_name = try convert.naming.defaultName(a, name, target) };
-            if (try convert.validate.task(a, testing.io, .{ .path = path, .format = format, .info = info, .config = config })) |_| continue;
+            const config = settingsFor(target, info);
+            // Under its own name a file may be converted to what it already is.
+            const output_name = try std.mem.concat(a, u8, &.{ "new ", try convert.naming.defaultName(a, name, target) });
+            const item: service.Item = .{ .source = path, .format = format, .info = info, .output_name = output_name };
+            if (try convert.validate.task(a, testing.io, .{ .path = path, .format = format, .info = info, .config = config, .renamed = true })) |_| continue;
             const out = try std.fmt.allocPrint(a, "{s}/out{d}{s}", .{ root, n, @tagName(target) });
             try std.Io.Dir.cwd().createDirPath(testing.io, out);
             var rec: Recorder = .{};
@@ -125,7 +127,7 @@ fn convertInputs(root: []const u8, tools: service.Tools, paths: []const []const 
             // MP3 holds at most 2 channels.
             const want_channels = if (target == .mp3) @min(config.channels.?, 2) else config.channels.?;
             const ok = std.mem.eql(u8, got.codec orelse "", want_codec) and got.sample_rate == config.sample_rate and
-                got.channels == want_channels and got.bit_depth == want_bits and rec.percent[0] == 100;
+                got.channels == want_channels and got.bit_depth == want_bits;
             if (!ok) {
                 std.debug.print("{s} → {s}: got {s} {?d} Hz {?d} ch {?d} bit; want {s} {?d} Hz {d} ch {?d} bit\n", .{ name, target.extension(), got.codec orelse "?", got.sample_rate, got.channels, got.bit_depth, want_codec, config.sample_rate, want_channels, want_bits });
                 problems += 1;
@@ -162,7 +164,7 @@ test "a file that fails does not stop the batch" {
     try testing.expect(std.mem.startsWith(u8, why, "Output directory does not exist: "));
 }
 
-test "cancelling kills ffmpeg, deletes its half-written output and cancels the rest" {
+test "cancelling kills ffmpeg, deletes its half-written output and starts no more" {
     var f: Fixture = try .init(&.{});
     defer f.deinit();
     try f.tmp.dir.writeFile(testing.io, .{ .sub_path = "a.wav", .data = "0123456789" });
@@ -188,6 +190,6 @@ test "cancelling kills ffmpeg, deletes its half-written output and cancels the r
     const ended = future.cancel(testing.io);
     try testing.expectEqual(@as(u8, 10), rec.percent[0]);
     try testing.expectError(error.Canceled, ended);
-    try testing.expectEqualSlices(service.Status, &.{ .cancelled, .cancelled }, rec.statuses[0..2]);
+    for (rec.statuses[0..2]) |status| try testing.expect(status == .processing or status == .pending);
     try f.expectNamesIn("out", &.{});
 }

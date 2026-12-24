@@ -1,27 +1,36 @@
 //! The output format controls of every panel that converts.
 const std = @import("std");
 const theme = @import("../theme.zig");
-const Rect = @import("../canvas.zig").Rect;
+const canvas_zig = @import("../canvas.zig");
+const Rect = canvas_zig.Rect;
 const Ui = @import("../context.zig").Ui;
 const common = @import("../widgets/common.zig");
 const label = @import("../widgets/label.zig");
+const checkbox = @import("../widgets/checkbox.zig");
 const combo = @import("../widgets/combo.zig");
 const shared = @import("shared.zig");
 const config = @import("../../domains/convert/config.zig");
 
-const col_gap = 16;
-const titles = [_][]const u8{ "Output Format", "Sample Rate (Hz)", "Bit Depth", "Channels" };
+const gap = 16;
+const row_gap = 12;
+const format_w = 200;
+const advanced_text = "Advanced";
+const keep = "Same as source";
 
 const format_labels = blk: {
     var out: [config.output_formats.len][]const u8 = undefined;
-    for (config.output_formats, 0..) |f, i| out[i] = f.extension();
+    for (config.output_formats, 0..) |f, i| out[i] = switch (f) {
+        .wv => "WavPack (WV)",
+        .alac => "ALAC (M4A)",
+        else => upper(@tagName(f)),
+    };
     break :blk out;
 };
-const rate_labels = numberLabels(&config.sample_rates);
-const depth_labels = numberLabels(&config.bit_depths);
+const rate_labels = numberLabels(&config.sample_rates, " Hz");
+const depth_labels = numberLabels(&config.bit_depths, "-bit");
 const channel_labels = blk: {
     var out: [config.channel_counts.len][]const u8 = undefined;
-    for (config.channel_counts, 0..) |n, i| out[i] = std.fmt.comptimePrint("{f}", .{config.channelsLabel(n)});
+    for (config.channel_counts, 0..) |n, i| out[i] = if (n == null) keep else std.fmt.comptimePrint("{f}", .{config.channelsLabel(n)});
     break :blk out;
 };
 
@@ -32,69 +41,89 @@ pub const FormatSettings = struct {
     channels: combo.Combo = .{},
     /// Without the control, the source's channels are kept.
     has_channels: bool = true,
+    advanced: bool = false,
 
-    pub fn show(self: *FormatSettings, cfg: config.Config) void {
-        pick(&self.format, &config.output_formats, cfg.format);
-        if (cfg.sample_rate) |r| pick(&self.rate, &config.sample_rates, r);
-        if (cfg.bit_depth) |d| pick(&self.depth, &config.bit_depths, d);
-        if (cfg.channels) |n| pick(&self.channels, &config.channel_counts, n);
-        if (config.isLossySetting(cfg.format)) {
-            self.rate.selected = 0;
-            self.depth.selected = 0;
-        }
+    pub fn init(cfg: config.Config, has_channels: bool) FormatSettings {
+        return .{
+            .format = .{ .selected = indexOf(&config.output_formats, cfg.format) },
+            .rate = .{ .selected = indexOf(&config.sample_rates, cfg.sample_rate) },
+            .depth = .{ .selected = indexOf(&config.bit_depths, cfg.bit_depth) },
+            .channels = .{ .selected = indexOf(&config.channel_counts, cfg.channels) },
+            .has_channels = has_channels,
+        };
     }
 
-    /// Draws at `y.*` and moves it past; a change goes into `cfg`.
-    pub fn frame(self: *FormatSettings, ui: *Ui, x: f32, y: *f32, w: f32, cfg: *config.Config) void {
-        const lab_h = ui.canvas.lineHeight(.label);
-        const ctl_h = common.controlHeight(ui.canvas);
-        const shown = titles[0 .. titles.len - @intFromBool(!self.has_channels)];
-        const n: f32 = @floatFromInt(shown.len);
-        const cw = @max(0, (w - (n - 1) * col_gap) / n);
-        for (shown, 0..) |t, i| label.label(ui, columnRect(x, cw, y.*, lab_h, i), t, .label, theme.text_primary);
-        y.* += lab_h + 8;
-        // Applied at once: the format decides how the next two are drawn.
-        if (combo.combo(ui, &self.format, columnRect(x, cw, y.*, ctl_h, 0), &format_labels)) self.apply(cfg);
-        var changed = false;
-        if (config.isLossySetting(cfg.format)) {
-            shared.shownField(ui, columnRect(x, cw, y.*, ctl_h, 1), rate_labels[self.rate.selected], "", theme.text_muted);
-            shared.shownField(ui, columnRect(x, cw, y.*, ctl_h, 2), depth_labels[self.depth.selected], "", theme.text_muted);
-        } else {
-            changed = combo.combo(ui, &self.rate, columnRect(x, cw, y.*, ctl_h, 1), &rate_labels) or changed;
-            changed = combo.combo(ui, &self.depth, columnRect(x, cw, y.*, ctl_h, 2), &depth_labels) or changed;
-        }
-        if (self.has_channels) changed = combo.combo(ui, &self.channels, columnRect(x, cw, y.*, ctl_h, 3), &channel_labels) or changed;
-        if (changed) self.apply(cfg);
-        y.* += ctl_h;
+    pub fn height(self: *const FormatSettings, c: canvas_zig.Canvas) f32 {
+        const row = c.lineHeight(.label) + 8 + common.controlHeight(c);
+        return if (self.advanced) 2 * row + row_gap else row;
     }
 
-    fn apply(self: *FormatSettings, cfg: *config.Config) void {
-        cfg.* = config.fromSettings(
-            config.output_formats[self.format.selected],
+    /// Draws at `y.*` and moves it past. Returns the new config when it changed.
+    pub fn frame(self: *FormatSettings, ui: *Ui, x: f32, y: *f32, w: f32, enabled: bool) ?config.Config {
+        const c = ui.canvas;
+        const ctl_h = common.controlHeight(c);
+        const box_y = y.* + c.lineHeight(.label) + 8;
+        var changed = control(ui, &self.format, "Convert to", .{ .x = x, .y = box_y, .w = @min(w, format_w), .h = ctl_h }, &format_labels, enabled);
+        const cs = checkbox.size(c, advanced_text);
+        _ = checkbox.checkbox(ui, Ui.id(&self.advanced), .{ .x = x + format_w + gap, .y = box_y + (ctl_h - cs[1]) / 2, .w = cs[0], .h = cs[1] }, &self.advanced, advanced_text);
+        y.* = box_y + ctl_h;
+        if (self.advanced) {
+            y.* += row_gap + c.lineHeight(.label) + 8;
+            var r: Rect = .{ .x = x, .y = y.*, .w = @max(0, (w - 2 * gap) / 3), .h = ctl_h };
+            // A lossy format has one rate and no bit depth.
+            if (!config.isLossySetting(self.selectedFormat())) {
+                changed = control(ui, &self.rate, "Sample rate", r, &rate_labels, enabled) or changed;
+                r.x += r.w + gap;
+                changed = control(ui, &self.depth, "Bit depth", r, &depth_labels, enabled) or changed;
+                r.x += r.w + gap;
+            }
+            if (self.has_channels) changed = control(ui, &self.channels, "Channels", r, &channel_labels, enabled) or changed;
+            y.* += ctl_h;
+        }
+        return if (changed) self.selected() else null;
+    }
+
+    fn selectedFormat(self: *const FormatSettings) @TypeOf(config.output_formats[0]) {
+        return config.output_formats[self.format.selected];
+    }
+
+    fn selected(self: *const FormatSettings) config.Config {
+        return config.fromSettings(
+            self.selectedFormat(),
             config.sample_rates[self.rate.selected],
             config.bit_depths[self.depth.selected],
             config.channel_counts[self.channels.selected],
         );
-        if (!self.has_channels) cfg.channels = null;
-        self.show(cfg.*);
     }
 };
 
-fn numberLabels(comptime numbers: []const u32) [numbers.len][]const u8 {
+/// A list with its name above `r`.
+fn control(ui: *Ui, state: *combo.Combo, name: []const u8, r: Rect, items: []const []const u8, enabled: bool) bool {
+    const h = ui.canvas.lineHeight(.label);
+    label.label(ui, .{ .x = r.x, .y = r.y - h - 8, .w = r.w, .h = h }, name, .label, theme.text_primary);
+    if (enabled) return combo.combo(ui, state, r, items);
+    shared.shownField(ui, r, "", items[state.selected]);
+    return false;
+}
+
+fn numberLabels(comptime numbers: []const ?u32, comptime unit: []const u8) [numbers.len][]const u8 {
     comptime {
         var out: [numbers.len][]const u8 = undefined;
-        for (numbers, 0..) |n, i| out[i] = std.fmt.comptimePrint("{d}", .{n});
+        for (numbers, 0..) |n, i| out[i] = if (n) |v| std.fmt.comptimePrint("{d}{s}", .{ v, unit }) else keep;
         return out;
     }
 }
 
-fn pick(state: *combo.Combo, list: anytype, value: anytype) void {
-    for (list, 0..) |v, i| if (v == value) {
-        state.selected = i;
-        return;
-    };
+fn upper(comptime s: []const u8) []const u8 {
+    comptime {
+        var out: [s.len]u8 = undefined;
+        _ = std.ascii.upperString(&out, s);
+        const final = out;
+        return &final;
+    }
 }
 
-fn columnRect(x: f32, cw: f32, y: f32, h: f32, i: usize) Rect {
-    return .{ .x = x + @as(f32, @floatFromInt(i)) * (cw + col_gap), .y = y, .w = cw, .h = h };
+fn indexOf(list: anytype, value: anytype) usize {
+    for (list, 0..) |v, i| if (v == value) return i;
+    return 0;
 }
