@@ -193,3 +193,25 @@ test "cancelling kills ffmpeg, deletes its half-written output and starts no mor
     for (rec.statuses[0..2]) |status| try testing.expect(status == .processing or status == .pending);
     try f.expectNamesIn("out", &.{});
 }
+
+test "lossless files hold exactly the samples they came from" {
+    var f: Fixture = try .init(&.{});
+    defer f.deinit();
+    var helpers: inputs.Helpers = try .find(&f);
+    defer helpers.deinit();
+    try inputs.make(&f, helpers.ffmpeg);
+    for ([_][3][]const u8{
+        .{ "hires.wav", "hires.flac", "pcm_s24le" },
+        .{ "hires.wav", "hires-alac.m4a", "pcm_s24le" },
+        .{ "tone.wav", "tone.wv", "pcm_s16le" },
+        .{ "surround71.wav", "surround71.flac", "pcm_s16le" },
+    }) |c| {
+        var wavs: [2][]const u8 = undefined;
+        for (c[0..2], &wavs, [_][]const u8{ "want.wav", "got.wav" }) |from, *bytes, to| {
+            try @import("tools.zig").runOk(&.{ helpers.ffmpeg, "-v", "error", "-y", "-i", f.path(from), "-c:a", c[2], "-bitexact", f.path(to) });
+            bytes.* = try std.Io.Dir.cwd().readFileAlloc(testing.io, f.path(to), f.arena.allocator(), .unlimited);
+        }
+        try testing.expect(wavs[0].len > 100_000);
+        try testing.expect(std.mem.eql(u8, wavs[0], wavs[1]));
+    }
+}
