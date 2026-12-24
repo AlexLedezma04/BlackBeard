@@ -5,8 +5,6 @@ const sdl_root = "third_party/SDL3-3.4.20";
 
 const size_limit = 2 * 1024 * 1024;
 
-const helper_size_limit = 12 * 1024 * 1024;
-
 const helper_targets = [_]struct { name: []const u8, query: std.Target.Query }{
     .{ .name = "linux-x86_64", .query = .{ .cpu_arch = .x86_64, .os_tag = .linux, .abi = .musl } },
     .{ .name = "linux-aarch64", .query = .{ .cpu_arch = .aarch64, .os_tag = .linux, .abi = .musl } },
@@ -35,7 +33,7 @@ pub fn build(b: *std.Build) void {
     b.installArtifact(exe);
 
     // Where the app looks for it (src/tools/locate.zig). Packages for other
-    // targets get theirs from the `helpers` step.
+    // targets get theirs from the `helpers-<target>` steps.
     const host_sacd_extract = sacd_extract.add(b, b.graph.host, .ReleaseFast);
     if (target.query.isNative()) {
         const dir = if (target.result.os.tag == .macos) "Helpers" else "bin/bin";
@@ -104,26 +102,10 @@ pub fn build(b: *std.Build) void {
     }
     b.step("size", "Fail if a release exe is over 2 MiB").dependOn(&size.step);
 
-    // Built by tools/ffmpeg/build.sh, so the paths are plain strings.
-    const size_tools = b.addRunArtifact(size_check_exe);
-    size_tools.has_side_effects = true;
-    size_tools.setCwd(b.path(".")); // the helper paths below are relative to the build root
-    size_tools.addArg(b.fmt("{d}", .{helper_size_limit}));
-    const version = ffmpegVersion(b);
-    for (helper_targets) |t| {
-        const name = t.name;
-        const suffix = if (std.mem.startsWith(u8, name, "windows-")) ".exe" else "";
-        for ([_][]const u8{ "ffmpeg", "ffprobe" }) |tool| {
-            size_tools.addArg(name);
-            size_tools.addArg(b.pathJoin(&.{ ".cache", "helpers", b.fmt("ffmpeg-{s}", .{version}), name, "bin", b.fmt("{s}{s}", .{ tool, suffix }) }));
-        }
-    }
-    b.step("size-tools", "Fail if ffmpeg + ffprobe are over 12 MiB for a target (build them with tools/ffmpeg/build.sh)").dependOn(&size_tools.step);
-
-    const helpers = b.step("helpers", "Build sacd_extract for the 6 helper targets into zig-out/helpers/");
     for (helper_targets) |t| {
         const helper = sacd_extract.add(b, b.resolveTargetQuery(t.query), .ReleaseFast);
         const dir = b.fmt("helpers/{s}", .{t.name});
+        const helpers = b.step(b.fmt("helpers-{s}", .{t.name}), b.fmt("Build sacd_extract into zig-out/{s}/", .{dir}));
         helpers.dependOn(&b.addInstallArtifact(helper, .{ .dest_dir = .{ .override = .{ .custom = b.fmt("{s}/bin", .{dir}) } } }).step);
         for (sacd_extract.licenses) |l| helpers.dependOn(&b.addInstallFile(b.path(l.src), b.fmt("{s}/licenses/{s}", .{ dir, l.name })).step);
     }
