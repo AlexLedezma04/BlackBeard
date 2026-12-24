@@ -190,7 +190,8 @@ main() {
   encode_cases
 
   while read -r id file; do
-    decode_case "$id" "$file"
+    # tests/video.zig converts these.
+    [[ "$id" == video-* ]] || decode_case "$id" "$file"
   done < <(fixture_files)
   for out in "${made[@]}"; do
     decode_case "$(basename "$out")" "$out"

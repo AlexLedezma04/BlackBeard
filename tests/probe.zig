@@ -14,6 +14,8 @@ const Case = struct {
     sample: bool = false,
     want: MediaInfo,
     text: []const u8,
+    /// Our AAC encoder rounds in its own way on each kind of CPU.
+    bitrate_varies: bool = false,
 };
 
 const cases = [_]Case{
@@ -25,7 +27,7 @@ const cases = [_]Case{
     .{ .name = "dsd.dsf", .want = .{ .codec = "dsd_lsbf_planar", .duration_seconds = 1, .bitrate = 5645000, .channels = 2, .sample_rate = 352800 }, .text = "352kHz DSD 2ch (DSD) ~5645kbps" },
     .{ .name = "dsd.dff", .want = .{ .codec = "dsd_msbf", .duration_seconds = 1, .bitrate = 5645000, .channels = 2, .sample_rate = 352800 }, .text = "352kHz DSD 2ch (DSD) ~5645kbps" },
     .{ .name = "tone.mp3", .want = .{ .codec = "mp3", .duration_seconds = 2, .bitrate = 107000, .channels = 2, .sample_rate = 44100 }, .text = "44kHz 2ch (MP3) ~107kbps" },
-    .{ .name = "tone-aac.m4a", .want = .{ .codec = "aac", .duration_seconds = 2, .bitrate = 223000, .channels = 2, .sample_rate = 44100 }, .text = "44kHz 2ch (AAC) ~223kbps" },
+    .{ .name = "tone-aac.m4a", .want = .{ .codec = "aac", .duration_seconds = 2, .bitrate = 223000, .channels = 2, .sample_rate = 44100 }, .text = "44kHz 2ch (AAC) ~223kbps", .bitrate_varies = true },
     .{ .name = "hires-alac.m4a", .want = .{ .codec = "alac", .duration_seconds = 1, .bitrate = 1919000, .channels = 2, .sample_rate = 96000, .bit_depth = 24 }, .text = "96kHz 24bit 2ch (ALAC) ~1919kbps" },
     .{ .name = "hires.flac", .want = .{ .codec = "flac", .duration_seconds = 1, .bitrate = 883000, .channels = 2, .sample_rate = 96000, .bit_depth = 24 }, .text = "96kHz 24bit 2ch (FLAC) ~883kbps" },
     .{ .name = "tone.wv", .want = .{ .codec = "wavpack", .duration_seconds = 2, .bitrate = 362000, .channels = 2, .sample_rate = 44100, .bit_depth = 16 }, .text = "44kHz 16bit 2ch (WAVPACK) ~362kbps" },
@@ -62,13 +64,17 @@ test "the fields and text of every input" {
         }
         var arena: std.heap.ArenaAllocator = .init(testing.allocator);
         defer arena.deinit();
-        const info = switch (try probe.analyze(arena.allocator(), testing.io, ffprobe, path)) {
+        var info = switch (try probe.analyze(arena.allocator(), testing.io, ffprobe, path)) {
             .info => |i| i,
             .failed => |why| {
                 std.debug.print("{s}: {s}\n", .{ c.name, why });
                 return error.TestUnexpectedResult;
             },
         };
+        if (c.bitrate_varies) {
+            try testing.expectApproxEqRel(@as(f64, @floatFromInt(c.want.bitrate.?)), @as(f64, @floatFromInt(info.bitrate.?)), 0.02);
+            info.bitrate = c.want.bitrate;
+        }
         expectInfo(c.want, info) catch |err| {
             std.debug.print("{s}: want {any}\n got {any}\n", .{ c.name, c.want, info });
             return err;
@@ -80,6 +86,8 @@ test "the fields and text of every input" {
 
 fn expectInfo(want: MediaInfo, got: MediaInfo) !void {
     inline for (@typeInfo(MediaInfo).@"struct".field_names) |name| {
+        // Its own tests are in src/media/probe.zig.
+        if (comptime std.mem.eql(u8, name, "tracks")) continue;
         const w = @field(want, name);
         const g = @field(got, name);
         if (@TypeOf(w) == ?[]const u8) {
