@@ -12,6 +12,7 @@ permissions:
 
 jobs:
   test:
+    needs: ffmpeg # so it finds them in the cache
     uses: ./.github/workflows/ci.yml
 
   # On Linux for every target: build.sh needs a newer bash than macOS has.
