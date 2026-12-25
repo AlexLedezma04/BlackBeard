@@ -6,9 +6,9 @@ BlackBeard runs these separate helper programs:
   sacd_extract     GPL-2.0, from sacd-ripper with one fix of ours, with GNU
                    libiconv (LGPL-2.0)
 
-Their complete source and build scripts are in
-blackbeard-@VERSION@-helper-sources.tar.gz, offered at the same place as this
-download. ffmpeg-sources.txt and sacd-ripper-PIN name the exact versions.
+The source of sacd_extract and all build scripts are at
+https://github.com/AlexLedezma04/BlackBeard/tree/v@VERSION@
+ffmpeg-sources.txt has the version and the address of the source of the others.
 
 To use your own build of one, replace its file in the bin folder (on macOS,
 BlackBeard.app/Contents/Helpers).
