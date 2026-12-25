@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Makes the downloads of one target in zig-out/packages/: a tarball and an
-# AppImage for Linux, a zip for Windows, a disk image for macOS (on a mac only).
-# "sources" makes the helpers' source archive, to publish next to them.
-# Usage: tools/package/package.sh <linux|windows|macos>-<x86_64|aarch64> | sources
+# Makes the download of one target in zig-out/packages/: an AppImage for Linux, a
+# portable exe for Windows, a universal disk image for macOS (on a mac only). For
+# the .msi it leaves the Windows files in zig-out/msi/.
+# "sources" makes the helpers' source archive.
+# Usage: tools/package/package.sh <linux|windows>-<x86_64|aarch64> | macos-universal | sources
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -20,8 +21,6 @@ bin="$app/bin"
 licenses="$app/licenses"
 rm -rf "$work"
 
-tarball() { tar -C "$work" --sort=name --owner=root:0 --group=root:0 -czf "$out/$1.tar.gz" "$1"; }
-
 mkdir -p "$out"
 
 if [[ $target == sources ]]; then
@@ -31,10 +30,11 @@ if [[ $target == sources ]]; then
   cp -r third_party/sacd-ripper "$work/$name/third_party/"
   cp -r tools/ffmpeg tools/sacd_extract "$work/$name/tools/"
   cp build.zig build.zig.zon "$work/$name/"
-  tarball "$name"
+  tar -C "$work" --sort=name --owner=root:0 --group=root:0 -czf "$out/$name.tar.gz" "$name"
   exit
 fi
 
+builds="$target"
 case "$target" in
   linux-x86_64)
     zig_target=x86_64-linux-gnu.2.28
@@ -44,8 +44,7 @@ case "$target" in
     runtime_sha=00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444 ;;
   windows-x86_64) zig_target=x86_64-windows-gnu ;;
   windows-aarch64) zig_target=aarch64-windows-gnu ;;
-  macos-x86_64) zig_target=x86_64-macos.11.0 ;;
-  macos-aarch64) zig_target=aarch64-macos.11.0 ;;
+  macos-universal) builds="macos-x86_64 macos-aarch64" ;;
   *) echo "unknown target: $target" >&2; exit 2 ;;
 esac
 os="${target%-*}"
@@ -58,18 +57,27 @@ if [[ $os == macos ]]; then
   licenses="$contents/Resources/licenses"
 fi
 
-# build.sh needs a newer bash than macOS has; build its ffmpeg on Linux.
-[[ -d ".cache/helpers/ffmpeg-$ffmpeg/$target" ]] || tools/ffmpeg/build.sh "$target"
-zig build "helpers-$target"
-zig build --release -Dtarget="$zig_target" --prefix "$work/build"
-
 mkdir -p "$app" "$bin" "$licenses"
-cp "$work/build/bin/blackbeard$exe" "$app/"
-cp LICENSE "$licenses/BlackBeard.txt"
-for from in ".cache/helpers/ffmpeg-$ffmpeg/$target" "zig-out/helpers/$target"; do
-  cp "$from"/bin/* "$bin/"
-  cp "$from"/licenses/* "$licenses/"
+for build in $builds; do
+  # build.sh needs a newer bash than macOS has; build its ffmpeg on Linux.
+  [[ -d ".cache/helpers/ffmpeg-$ffmpeg/$build" ]] || tools/ffmpeg/build.sh "$build"
+  zig build "helpers-$build"
+  [[ $os == macos ]] && zig_target="${build#macos-}-macos.11.0"
+  zig build --release -Dtarget="$zig_target" --prefix "$work/$build"
+  for from in ".cache/helpers/ffmpeg-$ffmpeg/$build" "zig-out/helpers/$build"; do
+    cp "$from"/bin/* "$work/$build/bin/"
+    cp "$from"/licenses/* "$licenses/"
+  done
 done
+cp LICENSE "$licenses/BlackBeard.txt"
+if [[ $os == macos ]]; then
+  for f in "$work/macos-x86_64/bin"/*; do
+    lipo -create "$work"/macos-*/bin/"$(basename "$f")" -output "$bin/$(basename "$f")"
+  done
+else
+  cp "$work/$target/bin"/* "$bin/"
+fi
+mv "$bin/blackbeard$exe" "$app/"
 mv "$licenses/sources.txt" "$licenses/ffmpeg-sources.txt"
 mv "$licenses/components.txt" "$licenses/ffmpeg-components.txt"
 mv "$licenses/build.sh" "$licenses/ffmpeg-build.sh"
@@ -94,8 +102,13 @@ elif [[ $os == windows ]]; then
 fi
 
 if [[ $os == windows ]]; then
-  rm -f "$out/$name.zip"
-  (cd "$work" && zip -qrX "$out/$name.zip" "$name")
+  # src/tools/portable.zig unpacks the zip; -A makes its offsets count from the exe's start.
+  (cd "$app" && zip -qrXD "$work/helpers.zip" bin licenses)
+  cat "$app/blackbeard.exe" "$work/helpers.zip" > "$out/$name.exe"
+  zip -qA "$out/$name.exe"
+  rm -rf "zig-out/msi/$name"
+  mkdir -p zig-out/msi
+  mv "$app" zig-out/msi/
   exit
 fi
 if [[ $os == macos ]]; then
@@ -109,7 +122,6 @@ if [[ $os == macos ]]; then
   hdiutil create -quiet -ov -volname BlackBeard -srcfolder "$work/$name" -format UDZO "$out/$name.dmg"
   exit
 fi
-tarball "$name"
 
 # An AppImage is a runtime with the app's folder as a squashfs behind it.
 mkdir -p .cache/src

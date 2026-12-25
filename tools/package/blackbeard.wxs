@@ -1,4 +1,4 @@
-<!-- Built by release.yml: AppDir is the unpacked zip. -->
+<!-- Built by release.yml: AppDir is what package.sh left in zig-out/msi. -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <Package Name="BlackBeard" Manufacturer="Alex Ledezma" Version="$(Version)" UpgradeCode="7b0f6c1e-52d4-4f0b-9a3e-c6d81e2f4a97" Scope="perMachine">
     <MajorUpgrade DowngradeErrorMessage="A newer version of BlackBeard is already installed." />

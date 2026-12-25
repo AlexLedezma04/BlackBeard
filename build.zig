@@ -247,6 +247,7 @@ fn buildSdl(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.built
     mod.addCMacro("SDL_STATIC_LIB", "1");
     mod.addCMacro("SDL_LEAN_AND_MEAN", "1");
     mod.addCMacro("SDL_DISABLE_STB", "1"); // no PNG/JPEG loading
+    mod.addCMacro("SDL_VIDEO_RENDER_SW", "1"); // for computers without an OpenGL driver
 
     const flags: []const []const u8 = &.{ "-fno-sanitize=undefined", "-Wno-deprecated-declarations" };
     const root = b.path(sdl_root ++ "/src");
@@ -329,6 +330,13 @@ const common_sources = [_][]const u8{
     "render/SDL_render.c",
     "render/opengl/SDL_render_gl.c",
     "render/opengl/SDL_shaders_gl.c",
+    "render/software/SDL_blendfillrect.c",
+    "render/software/SDL_blendline.c",
+    "render/software/SDL_blendpoint.c",
+    "render/software/SDL_drawline.c",
+    "render/software/SDL_drawpoint.c",
+    "render/software/SDL_render_sw.c",
+    "render/software/SDL_triangle.c",
     "stdlib/SDL_crc16.c",
     "stdlib/SDL_crc32.c",
     "stdlib/SDL_getenv.c",

@@ -14,6 +14,7 @@ const Ui = @import("ui/context.zig").Ui;
 const dialog = @import("platform/dialog.zig");
 const Mailbox = @import("platform/mailbox.zig").Mailbox;
 const Helpers = @import("tools/locate.zig").Helpers;
+const portable = @import("tools/portable.zig");
 const user_patterns = @import("domains/cue/user_patterns.zig");
 
 /// Developer switches: BLACKBEARD_SCALE=1.5 sets the scale, BLACKBEARD_TOOL=sacd
@@ -42,7 +43,9 @@ pub fn main(init: std.process.Init) !void {
     } else |_| {}
 
     var ui: Ui = .{ .canvas = renderer.canvas() };
-    var helpers: Helpers = try .findForProcess(gpa, init.io, init.environ_map);
+    const unpacked = unpackHelpers(gpa, init);
+    defer if (unpacked) |dir| gpa.free(dir);
+    var helpers: Helpers = try .findForProcess(gpa, init.io, init.environ_map, unpacked);
     defer helpers.deinit(gpa);
     var missing_buf: [512]u8 = undefined;
     var sacd_missing_buf: [512]u8 = undefined;
@@ -148,6 +151,14 @@ pub fn main(init: std.process.Init) !void {
             dirty = true;
         }
     }
+}
+
+/// Null when it is not the portable app. If it fails, the helpers are missing,
+/// which the tools say.
+fn unpackHelpers(gpa: std.mem.Allocator, init: std.process.Init) ?[]u8 {
+    if (builtin.os.tag != .windows) return null;
+    const app_data = init.environ_map.get("LOCALAPPDATA") orelse return null;
+    return portable.unpack(gpa, init.io, app_data, @import("build_options").version) catch null;
 }
 
 fn tempDir(environ: *const std.process.Environ.Map) []const u8 {

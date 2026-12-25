@@ -1,7 +1,7 @@
 .{
     .name = .blackbeard,
     // The only place the version is written; the code reads it as build_options.version.
-    .version = "0.1.0",
+    .version = "1.0.0",
     .fingerprint = 0xb92afb71b27e7968,
     .minimum_zig_version = "0.17.0",
     .paths = .{
