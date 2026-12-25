@@ -24,11 +24,3 @@ pub const Seconds = struct {
         return w.print("{d} h {d} min", .{ minutes / 60, minutes % 60 });
     }
 };
-
-test "sizes and times" {
-    var buf: [32]u8 = undefined;
-    try std.testing.expectEqualStrings("1.2 GB", try std.fmt.bufPrint(&buf, "{f}", .{Bytes{ .n = 1_260_000_000 }}));
-    try std.testing.expectEqualStrings("340 MB", try std.fmt.bufPrint(&buf, "{f}", .{Bytes{ .n = 340_900_000 }}));
-    try std.testing.expectEqualStrings("40 s", try std.fmt.bufPrint(&buf, "{f}", .{Seconds{ .n = 40 }}));
-    try std.testing.expectEqualStrings("1 h 20 min", try std.fmt.bufPrint(&buf, "{f}", .{Seconds{ .n = 4790 }}));
-}

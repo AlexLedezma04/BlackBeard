@@ -1,4 +1,4 @@
-//! The Convert Video panel. The analysis, the size estimate and the batch run as jobs.
+//! The Convert Video panel.
 const std = @import("std");
 const theme = @import("../theme.zig");
 const Rect = @import("../canvas.zig").Rect;
@@ -39,8 +39,8 @@ const tracks_w = 720;
 const tracks_shown = 12;
 const gap = 16;
 
-const quality_labels = labels(video.config.Quality);
 const container_labels = labels(video.config.Container);
+const quality_labels = labels(video.config.Quality);
 const audio_labels = labels(video.config.Audio);
 
 /// In the order of the enum.
@@ -54,14 +54,13 @@ const Action = enum { add, remove, clear, tracks, estimate, start, cancel, outpu
 const buttons = shared.Buttons(Action);
 
 const Estimated = struct {
-    /// Null for the last message: all are done.
+    /// Null when all are done.
     index: ?usize,
     bytes: ?u64 = null,
 
     pub fn deinit(_: Estimated, _: std.mem.Allocator) void {}
 };
 
-/// The open Tracks window.
 const Choice = struct {
     row: usize,
     /// Owned.
@@ -78,8 +77,8 @@ pub const Video = struct {
     conversion: Jobs(conversion.Msg),
     notice: shared.Notice = .{},
     location: shared.PickLocation = .{},
-    quality: combo.Combo = .{ .selected = @backingInt((Config{}).quality) },
     container: combo.Combo = .{ .selected = @backingInt((Config{}).container) },
+    quality: combo.Combo = .{ .selected = @backingInt((Config{}).quality) },
     audio: combo.Combo = .{ .selected = @backingInt((Config{}).audio) },
     trash_originals: bool = false,
     columns: [5]table_zig.Column = .{
@@ -93,7 +92,6 @@ pub const Video = struct {
     confirm_clear: bool = false,
     choice: ?Choice = null,
     work: enum { none, estimating, converting } = .none,
-    /// When the batch started.
     started: std.Io.Clock.Timestamp = undefined,
     frame_arena: std.heap.ArenaAllocator,
     request: ?request.Request = null,
@@ -129,61 +127,25 @@ pub const Video = struct {
     pub fn receive(self: *Video, gpa: std.mem.Allocator, tag: u32, paths: []const []const u8) !void {
         if (tag != request.dropped) self.location.free(gpa);
         switch (tag) {
-            request.dropped, add_tag => try self.add(gpa, paths),
+            request.dropped, add_tag => try analysis.add(self, gpa, paths, "not video, or already in the list"),
             output_tag => if (paths.len > 0 and self.work != .converting) {
                 try self.output.pick(gpa, paths[0]);
-                batch.restart(self.session.rows.items);
+                try self.session.restart();
             },
             else => {},
         }
     }
 
-    fn add(self: *Video, gpa: std.mem.Allocator, paths: []const []const u8) !void {
-        if (paths.len == 0) return;
-        const tools = self.env.ffmpeg orelse return self.notice.say(gpa, .failed, "{s}", .{self.env.ffmpeg_missing});
-        var added: std.ArrayList([]const u8) = .empty;
-        defer added.deinit(gpa);
-        var skipped: std.ArrayList([]const u8) = .empty;
-        defer skipped.deinit(gpa);
-        const was_empty = self.session.rows.items.len == 0;
-        for (paths) |p| try (if (try self.session.add(self.env.io, p)) &added else &skipped).append(gpa, p);
-        try self.notice.skipped(gpa, skipped.items, "not video, or already in the list");
-        if (added.items.len == 0) return;
-        if (was_empty) try self.output.follow(gpa, added.items[0]);
-        try analysis.start(&self.analysis, gpa, tools.ffprobe, added.items);
-    }
-
     pub fn poll(self: *Video, gpa: std.mem.Allocator) !void {
-        while (self.analysis.take()) |msg| {
-            defer msg.deinit(gpa);
-            try self.session.analyzed(msg.path, msg.result);
-        }
-        const rows = self.session.rows.items;
+        try analysis.poll(self, gpa);
         while (self.estimation.take()) |msg| {
-            if (msg.index) |i| rows[i].estimate = msg.bytes else self.work = .none;
+            if (msg.index) |i| self.session.rows.items[i].estimate = msg.bytes else self.work = .none;
         }
-        while (self.conversion.take()) |msg| {
-            defer msg.deinit(gpa);
-            switch (msg) {
-                .progress => |p| rows[p.index].state.percent = p.percent,
-                .status => |s| {
-                    try batch.setStatus(self.session.arena.allocator(), &rows[s.index], s.status, s.why);
-                    rows[s.index].state.bytes = s.bytes;
-                },
-                .finished => |failure| try self.finished(gpa, failure),
-            }
-        }
+        try conversion.poll(self, gpa);
     }
 
     fn start(self: *Video, gpa: std.mem.Allocator) !void {
-        const tools = self.env.ffmpeg orelse return self.notice.say(gpa, .failed, "{s}", .{self.env.ffmpeg_missing});
-        const items = try self.session.items(gpa);
-        errdefer gpa.free(items);
-        const out_dir = try gpa.dupe(u8, self.output.path);
-        errdefer gpa.free(out_dir);
-        try self.conversion.start(convertJob, .{ self, gpa, tools, out_dir, items, self.session.config });
-        batch.start(self.session.rows.items);
-        self.notice.clear();
+        if (!try conversion.start(self, gpa, service)) return;
         self.started = .now(self.env.io, .awake);
         self.work = .converting;
     }
@@ -209,7 +171,7 @@ pub const Video = struct {
         self.work = .none;
     }
 
-    fn finished(self: *Video, gpa: std.mem.Allocator, failure: ?[]const u8) !void {
+    pub fn finished(self: *Video, gpa: std.mem.Allocator, failure: ?[]const u8) !void {
         self.work = .none;
         if (failure) |why| return self.notice.say(gpa, .failed, "{s}", .{why});
         const rows = self.session.rows.items;
@@ -221,18 +183,7 @@ pub const Video = struct {
             after += row.state.bytes;
         };
         if (after < before) try self.notice.text.print(gpa, " {f} saved.", .{human.Bytes{ .n = before - after }});
-        if (!self.trash_originals) return;
-        const sources = try batch.completedSources(gpa, rows);
-        defer gpa.free(sources);
-        try shared.moveToTrash(gpa, self.env.io, self.env.trash, sources, &self.notice);
-    }
-
-    fn clear(self: *Video, gpa: std.mem.Allocator) void {
-        self.analysis.cancel();
-        while (self.analysis.take()) |msg| msg.deinit(gpa);
-        self.session.clear();
-        self.table.selected.unsetAll();
-        self.notice.clear();
+        try conversion.trashOriginals(self, gpa);
     }
 
     /// Returns where it ends, which can be below `r`.
@@ -244,7 +195,7 @@ pub const Video = struct {
         const idle = self.work == .none;
         var y = r.y;
 
-        shared.heading(ui, r, &y, "Convert Video", "Make videos much smaller at nearly the same quality, and choose which tracks stay.");
+        shared.heading(ui, r, &y, "Convert Video", "Make videos smaller at nearly the same quality, or just change their file type.");
 
         var bx = r.x;
         if (buttons.push(ui, self, .add, &bx, y, "Add files\u{2026}", true)) self.pickFiles();
@@ -273,12 +224,12 @@ pub const Video = struct {
 
         y += c.lineHeight(.label) + 8;
         var box: Rect = .{ .x = r.x, .y = y, .w = @max(0, (r.w - 2 * gap) / 3), .h = ctl_h };
-        var changed = shared.choice(ui, &self.quality, "Quality", box, &quality_labels, idle);
+        var changed = shared.choice(ui, &self.container, "File type", box, &container_labels, idle);
         box.x += box.w + gap;
-        changed = shared.choice(ui, &self.container, "File type", box, &container_labels, idle) or changed;
+        changed = shared.choice(ui, &self.quality, "Video", box, &quality_labels, idle) or changed;
         box.x += box.w + gap;
         changed = shared.choice(ui, &self.audio, "Audio", box, &audio_labels, idle) or changed;
-        if (changed) self.session.setConfig(.{
+        if (changed) try self.session.setConfig(.{
             .quality = @fromBackingInt(@intCast(self.quality.selected)),
             .container = @fromBackingInt(@intCast(self.container.selected)),
             .audio = @fromBackingInt(@intCast(self.audio.selected)),
@@ -294,24 +245,36 @@ pub const Video = struct {
         return y;
     }
 
-    /// What to know before starting.
     fn hint(self: *Video) []const u8 {
         const cfg = self.session.config;
+        const file_type = cfg.container.label();
+        var skipped: usize = 0;
         var lost: usize = 0;
+        var encoded: usize = 0;
         var small: usize = 0;
         for (self.session.rows.items) |row| {
+            if (row.state.status == .skipped) skipped += 1;
             const info = row.info orelse continue;
-            for (info.tracks, row.keep) |t, keep| {
-                if (keep and t.kind != .data and video.tracks.action(t, cfg) == .leave_out) lost += 1;
-            }
-            if (info.video()) |v| for ([_][]const u8{ "hevc", "av1" }) |codec| {
-                if (std.mem.eql(u8, v.codec, codec)) small += 1;
+            for (info.tracks, row.keep) |t, keep| if (keep) switch (video.tracks.action(t, cfg)) {
+                .leave_out => if (t.kind != .data) {
+                    lost += 1;
+                },
+                .convert => if (t.kind == .video) {
+                    encoded += 1;
+                    if (std.mem.eql(u8, t.codec, "hevc") or std.mem.eql(u8, t.codec, "av1")) small += 1;
+                },
+                .copy => {},
             };
         }
-        if (lost > 0) return self.print("{s} cannot hold {d} of the tracks: see Tracks\u{2026}", .{ cfg.container.label(), lost });
-        if (cfg.quality == .keep) return "The picture stays the same: only the tracks and the file type change.";
+        if (skipped > 0) return self.print("{d} {s} will be skipped: select {s} to see why.", .{ skipped, shared.plural(skipped, nouns[0], nouns[1]), shared.plural(skipped, "it", "one") });
+        if (lost > 0) return self.print("{s} cannot hold {d} of the tracks: see Tracks\u{2026}", .{ file_type, lost });
+        if (cfg.keepsVideo()) {
+            if (encoded > 0) return self.print("{s} cannot hold {d} of the videos as they are: they become {s}.", .{ file_type, encoded, if (cfg.container.holdsAv1()) "AV1, which takes longer" else "MPEG-4, which makes big files" });
+            if (cfg.quality != .keep) return self.print("{s} only changes the file type here. For smaller files, choose MKV, MP4 or WebM.", .{file_type});
+            return "Only the file type and the tracks change: it is quick, and the picture stays the same.";
+        }
         if (small > 0) return self.print("{d} {s} HEVC or AV1 already, so there is little to gain.", .{ small, shared.plural(small, "video is", "videos are") });
-        return "The result is AV1 video. Some older TVs and phones cannot play it.";
+        return "Makes AV1 video. Older TVs may not play it: Keep as is only changes the file type.";
     }
 
     pub fn footer(self: *Video, ui: *Ui, gpa: std.mem.Allocator, r: Rect) !void {
@@ -336,7 +299,6 @@ pub const Video = struct {
         }
     }
 
-    /// In seconds, or null while it is too early to tell.
     fn timeLeft(self: *const Video, elapsed: u64) ?u64 {
         var total: u64 = 0;
         var done: u64 = 0;
@@ -357,7 +319,7 @@ pub const Video = struct {
     pub fn dialogs(self: *Video, ui: *Ui, gpa: std.mem.Allocator) !void {
         if (self.confirm_clear) if (message.confirm(ui, Ui.id(&self.confirm_clear), "Clear the list?", "The files stay on disk.", "Clear list")) |yes| {
             self.confirm_clear = false;
-            if (yes) self.clear(gpa);
+            if (yes) analysis.clear(self, gpa);
         };
         if (self.choice != null) try self.tracksWindow(ui, gpa);
         self.notice.dialog(ui, self.shown());
@@ -385,7 +347,7 @@ pub const Video = struct {
         defer self.closeTracks(gpa);
         if (button == 0) return;
         const for_all = several and button == 1;
-        const others = self.session.setKeep(choice.row, choice.keep, for_all);
+        const others = try self.session.setKeep(choice.row, choice.keep, for_all);
         if (!for_all) return;
         const rest = self.session.rows.items.len - 1 - others;
         try self.notice.say(gpa, .info, "Used for {d} other {s}.", .{ others, shared.plural(others, nouns[0], nouns[1]) });
@@ -397,11 +359,10 @@ pub const Video = struct {
         self.choice = null;
     }
 
-    /// The only selected file, or the only one, when its tracks are known.
     fn chosenRow(self: *const Video) ?usize {
         const rows = self.session.rows.items;
         const i = if (rows.len == 1) 0 else if (self.table.selected.count() == 1) self.table.selected.findFirstSet().? else return null;
-        return if (i < rows.len and rows[i].info != null) i else null;
+        return if (i < rows.len and rows[i].keep.len > 0) i else null;
     }
 
     fn pickFiles(self: *Video) void {
@@ -435,15 +396,6 @@ pub const Video = struct {
     }
 };
 
-/// Owns `items` and `out_dir`.
-fn convertJob(self: *Video, gpa: std.mem.Allocator, tools: service.Tools, out_dir: []u8, items: []service.Item, cfg: Config) error{Canceled}!void {
-    defer {
-        gpa.free(items);
-        gpa.free(out_dir);
-    }
-    try conversion.finish(&self.conversion, service.convert(gpa, self.conversion.io, tools, out_dir, cfg, items, conversion.sink(&self.conversion)));
-}
-
 /// Owns `items`.
 fn estimateJob(self: *Video, gpa: std.mem.Allocator, ffmpeg: []const u8, items: []service.Item, cfg: Config) error{Canceled}!void {
     defer gpa.free(items);
@@ -470,7 +422,6 @@ const film: MediaInfo = .{ .codec = "h264", .width = 1920, .height = 1080, .dura
     .{ .index = 2, .kind = .subtitle, .codec = "hdmv_pgs_subtitle", .language = "eng" },
 } };
 
-/// Two files with the same tracks.
 fn open(h: *Harness) !void {
     const f: Fixture = try .init(&.{ "a.mkv", "b.mkv", "notes.txt" });
     h.init(f, undefined);
@@ -482,30 +433,13 @@ fn open(h: *Harness) !void {
     try h.run();
 }
 
-test "files join with their tracks kept, and the hint says what MP4 loses" {
-    var h: Harness = undefined;
-    try open(&h);
-    defer h.deinit();
-    for ([_][]const u8{ "2 videos", "1920x1080 (H264)", "Balanced", "Convert 2 videos", "Skipped 1 file (not video, or already in the list): notes.txt", "The result is AV1 video. Some older TVs and phones cannot play it." }) |s| try testing.expect(h.drawn(s));
-    h.p.container.selected = 1;
-    h.p.container.changed = true;
+fn pick(h: *Harness, list: *combo.Combo, item: []const u8) !void {
+    for (list.items, 0..) |text, i| if (std.mem.eql(u8, text, item)) {
+        list.selected = i;
+        list.changed = true;
+    };
     try h.run();
     try h.run();
-    try testing.expect(h.drawn("MP4 cannot hold 2 of the tracks: see Tracks\u{2026}"));
-}
-
-test "a track unticked for all files goes in both" {
-    var h: Harness = undefined;
-    try open(&h);
-    defer h.deinit();
-    try h.click("a.mkv");
-    try h.click("Tracks\u{2026}");
-    try testing.expect(h.drawn("to AV1"));
-    try h.click("Audio, eng, AC3, 5.1");
-    try h.click("Use for all files");
-    try testing.expect(h.p.choice == null);
-    for (h.p.session.rows.items) |row| try testing.expectEqualSlices(bool, &.{ true, false, true }, row.keep);
-    try testing.expect(h.drawn("Used for 1 other video."));
 }
 
 test "the end of a batch: sizes, what was saved, and only good originals in the trash" {

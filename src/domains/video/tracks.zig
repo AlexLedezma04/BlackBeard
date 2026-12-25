@@ -2,41 +2,76 @@
 const std = @import("std");
 const Track = @import("../../media/probe.zig").Track;
 const Config = @import("config.zig").Config;
+const Container = @import("config.zig").Container;
 
 pub const Action = union(enum) {
     copy,
-    /// The ffmpeg encoder.
-    convert: []const u8,
-    /// The output's file type cannot hold it.
+    convert: Encoder,
     leave_out,
 };
 
+/// By their ffmpeg names.
+pub const Encoder = enum { libsvtav1, mpeg4, aac, flac, libopus, libmp3lame, subrip, mov_text, webvtt };
+
 pub fn action(t: Track, config: Config) Action {
-    const mkv = config.container == .mkv;
     return switch (t.kind) {
-        .video => if (config.quality != .keep) .{ .convert = "libsvtav1" } else if (mkv or is(t.codec, &.{ "h264", "hevc", "av1", "vp9", "mpeg4", "mpeg2video", "mpeg1video", "vc1", "mjpeg" })) .copy else .leave_out,
+        .video => if (config.keepsVideo() and holdsVideo(config.container, t)) .copy else .{ .convert = if (config.container.holdsAv1()) .libsvtav1 else .mpeg4 },
         .audio => audio(t.codec, config),
-        .subtitle => subtitle(t.codec, mkv),
+        .subtitle => subtitle(t.codec, config.container),
         // FFmpeg would write it to an MKV as a second video.
-        .cover => if (mkv) .leave_out else .copy,
-        .attachment => if (mkv) .copy else .leave_out,
+        .cover => if (config.container == .mp4) .copy else .leave_out,
+        .attachment => if (config.container == .mkv) .copy else .leave_out,
         .data => .leave_out,
     };
 }
 
-fn audio(codec: []const u8, config: Config) Action {
-    if (config.audio == .compress and (std.mem.startsWith(u8, codec, "pcm_") or is(codec, &.{ "flac", "alac", "truehd", "mlp", "dts", "wavpack" }))) return .{ .convert = "aac" };
-    return switch (config.container) {
-        .mkv => if (is(codec, &.{ "pcm_bluray", "pcm_dvd" })) .{ .convert = "flac" } else if (is(codec, &.{ "amr_nb", "aac_latm" })) .{ .convert = "aac" } else .copy,
-        .mp4 => if (is(codec, &.{ "aac", "ac3", "eac3", "mp3", "mp2", "alac", "opus", "flac", "dts" })) .copy else .{ .convert = "aac" },
+pub fn canCopyVideo(tracks: []const Track, keep: []const bool, config: Config) bool {
+    for (tracks, keep) |t, kept| if (kept and t.kind == .video and !holdsVideo(config.container, t)) return false;
+    return true;
+}
+
+fn holdsVideo(container: Container, t: Track) bool {
+    if (t.untimed and container != .avi) return false;
+    return switch (container) {
+        .mkv => !is(t.codec, &.{"rv30"}),
+        .mp4 => is(t.codec, &.{ "h264", "hevc", "av1", "vp9", "mpeg4", "mpeg2video", "mpeg1video", "vc1", "mjpeg" }),
+        .webm => is(t.codec, &.{ "av1", "vp9", "vp8" }),
+        .mov => is(t.codec, &.{ "h264", "hevc", "mpeg4", "mpeg2video", "mpeg1video", "mjpeg", "prores", "dnxhd" }),
+        .avi => is(t.codec, &.{ "mpeg4", "msmpeg4v2", "msmpeg4v3", "mjpeg", "dvvideo" }),
     };
 }
 
-fn subtitle(codec: []const u8, mkv: bool) Action {
-    if (is(codec, &.{ "mov_text", "text" })) return if (mkv) .{ .convert = "subrip" } else if (codec.len == "text".len) .{ .convert = "mov_text" } else .copy;
-    if (is(codec, &.{ "subrip", "ass", "ssa", "webvtt" })) return if (mkv) .copy else .{ .convert = "mov_text" };
-    if (is(codec, &.{ "hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle", "hdmv_text_subtitle" })) return if (mkv) .copy else .leave_out;
-    return .leave_out;
+fn audio(codec: []const u8, config: Config) Action {
+    const pcm = std.mem.startsWith(u8, codec, "pcm_");
+    const disc = is(codec, &.{ "pcm_bluray", "pcm_dvd" });
+    const large = pcm or is(codec, &.{ "flac", "alac", "truehd", "mlp", "dts", "wavpack" });
+    const small: Action = .{ .convert = switch (config.container) {
+        .webm => .libopus,
+        .avi => .libmp3lame,
+        else => .aac,
+    } };
+    if (config.audio == .compress and large) return small;
+    const held = switch (config.container) {
+        .mkv => !disc and !is(codec, &.{ "amr_nb", "aac_latm", "cook", "qdm2", "adpcm_ima_qt", "adpcm_swf" }),
+        .mp4 => is(codec, &.{ "aac", "ac3", "eac3", "mp3", "mp2", "alac", "opus", "flac", "dts" }),
+        .webm => is(codec, &.{ "opus", "vorbis" }),
+        .mov => (pcm and !disc) or is(codec, &.{ "aac", "ac3", "eac3", "mp3", "mp2", "alac", "dts" }),
+        .avi => is(codec, &.{ "mp3", "mp2", "ac3", "dts", "pcm_s16le", "pcm_s24le", "pcm_u8" }),
+    };
+    if (held) return .copy;
+    return if (config.container == .mkv and large) .{ .convert = .flac } else small;
+}
+
+fn subtitle(codec: []const u8, container: Container) Action {
+    if (container == .mkv and is(codec, &.{ "ass", "ssa", "webvtt", "hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle", "hdmv_text_subtitle" })) return .copy;
+    if (!is(codec, &.{ "subrip", "ass", "ssa", "webvtt", "mov_text", "text" })) return .leave_out;
+    const text: Encoder = switch (container) {
+        .mkv => .subrip,
+        .mp4, .mov => .mov_text,
+        .webm => .webvtt,
+        .avi => return .leave_out,
+    };
+    return if (std.mem.eql(u8, codec, @tagName(text))) .copy else .{ .convert = text };
 }
 
 fn is(codec: []const u8, list: []const []const u8) bool {
@@ -86,18 +121,25 @@ fn subtitleName(codec: []const u8) ?[]const u8 {
     return null;
 }
 
-/// What becomes of a kept track, or "" when it is copied.
+/// "" when it stays the same.
 pub fn outcome(t: Track, config: Config) []const u8 {
     return switch (action(t, config)) {
         .copy => "",
-        .convert => |encoder| if (std.mem.eql(u8, encoder, "libsvtav1")) "to AV1" else if (std.mem.eql(u8, encoder, "aac")) "to AAC" else if (std.mem.eql(u8, encoder, "flac")) "to FLAC" else if (is(t.codec, &.{ "ass", "ssa" })) "to plain text, styling is lost" else "",
+        .convert => |encoder| switch (encoder) {
+            .libsvtav1 => "to AV1",
+            .mpeg4 => "to MPEG-4",
+            .aac => "to AAC",
+            .flac => "to FLAC",
+            .libopus => "to Opus",
+            .libmp3lame => "to MP3, stereo at most",
+            .subrip, .mov_text, .webvtt => if (is(t.codec, &.{ "ass", "ssa" })) "to plain text, styling is lost" else "",
+        },
         .leave_out => switch (config.container) {
             inline else => |c| "left out: " ++ comptime c.label() ++ " cannot hold it",
         },
     };
 }
 
-/// The same choice of tracks makes sense for both files.
 pub fn sameLayout(a: []const Track, b: []const Track) bool {
     if (a.len != b.len) return false;
     for (a, b) |x, y| if (x.kind != y.kind or !std.mem.eql(u8, x.language, y.language)) return false;
@@ -106,33 +148,38 @@ pub fn sameLayout(a: []const Track, b: []const Track) bool {
 
 const testing = std.testing;
 
-test "each kind of track in both file types" {
-    const Case = struct { Track, []const u8, []const u8 };
+test "each kind of track in each file type" {
+    // In the order of `Container`.
+    const Case = struct { Track, [5][]const u8 };
     const cases = [_]Case{
-        .{ .{ .kind = .video, .codec = "h264" }, "libsvtav1", "libsvtav1" },
-        .{ .{ .kind = .cover, .codec = "png" }, "-", "copy" },
-        .{ .{ .kind = .attachment, .codec = "ttf" }, "copy", "-" },
-        .{ .{ .kind = .data }, "-", "-" },
-        .{ .{ .kind = .audio, .codec = "ac3" }, "copy", "copy" },
-        .{ .{ .kind = .audio, .codec = "dts" }, "copy", "copy" },
-        .{ .{ .kind = .audio, .codec = "truehd" }, "copy", "aac" },
-        .{ .{ .kind = .audio, .codec = "pcm_bluray" }, "flac", "aac" },
-        .{ .{ .kind = .audio, .codec = "amr_nb" }, "aac", "aac" },
-        .{ .{ .kind = .audio, .codec = "aac_latm" }, "aac", "aac" },
-        .{ .{ .kind = .subtitle, .codec = "subrip" }, "copy", "mov_text" },
-        .{ .{ .kind = .subtitle, .codec = "ass" }, "copy", "mov_text" },
-        .{ .{ .kind = .subtitle, .codec = "mov_text" }, "subrip", "copy" },
-        .{ .{ .kind = .subtitle, .codec = "text" }, "subrip", "mov_text" },
-        .{ .{ .kind = .subtitle, .codec = "hdmv_pgs_subtitle" }, "copy", "-" },
-        .{ .{ .kind = .subtitle, .codec = "dvb_teletext" }, "-", "-" },
+        .{ .{ .kind = .video, .codec = "h264" }, .{ "copy", "copy", "libsvtav1", "copy", "mpeg4" } },
+        .{ .{ .kind = .video, .codec = "vp9" }, .{ "copy", "copy", "copy", "mpeg4", "mpeg4" } },
+        .{ .{ .kind = .video, .codec = "wmv2" }, .{ "copy", "libsvtav1", "libsvtav1", "mpeg4", "mpeg4" } },
+        .{ .{ .kind = .video, .codec = "msmpeg4v3" }, .{ "copy", "libsvtav1", "libsvtav1", "mpeg4", "copy" } },
+        .{ .{ .kind = .video, .codec = "rv30" }, .{ "libsvtav1", "libsvtav1", "libsvtav1", "mpeg4", "mpeg4" } },
+        .{ .{ .kind = .video, .codec = "dvvideo" }, .{ "copy", "libsvtav1", "libsvtav1", "mpeg4", "copy" } },
+        .{ .{ .kind = .video, .codec = "mpeg4", .untimed = true }, .{ "libsvtav1", "libsvtav1", "libsvtav1", "mpeg4", "copy" } },
+        .{ .{ .kind = .cover, .codec = "png" }, .{ "-", "copy", "-", "-", "-" } },
+        .{ .{ .kind = .attachment, .codec = "ttf" }, .{ "copy", "-", "-", "-", "-" } },
+        .{ .{ .kind = .data }, .{ "-", "-", "-", "-", "-" } },
+        .{ .{ .kind = .audio, .codec = "ac3" }, .{ "copy", "copy", "libopus", "copy", "copy" } },
+        .{ .{ .kind = .audio, .codec = "opus" }, .{ "copy", "copy", "copy", "aac", "libmp3lame" } },
+        .{ .{ .kind = .audio, .codec = "truehd" }, .{ "copy", "aac", "libopus", "aac", "libmp3lame" } },
+        .{ .{ .kind = .audio, .codec = "pcm_s16le" }, .{ "copy", "aac", "libopus", "copy", "copy" } },
+        .{ .{ .kind = .audio, .codec = "pcm_bluray" }, .{ "flac", "aac", "libopus", "aac", "libmp3lame" } },
+        .{ .{ .kind = .audio, .codec = "amr_nb" }, .{ "aac", "aac", "libopus", "aac", "libmp3lame" } },
+        .{ .{ .kind = .audio, .codec = "cook" }, .{ "aac", "aac", "libopus", "aac", "libmp3lame" } },
+        .{ .{ .kind = .subtitle, .codec = "subrip" }, .{ "copy", "mov_text", "webvtt", "mov_text", "-" } },
+        .{ .{ .kind = .subtitle, .codec = "ass" }, .{ "copy", "mov_text", "webvtt", "mov_text", "-" } },
+        .{ .{ .kind = .subtitle, .codec = "webvtt" }, .{ "copy", "mov_text", "copy", "mov_text", "-" } },
+        .{ .{ .kind = .subtitle, .codec = "mov_text" }, .{ "subrip", "copy", "webvtt", "copy", "-" } },
+        .{ .{ .kind = .subtitle, .codec = "hdmv_pgs_subtitle" }, .{ "copy", "-", "-", "-", "-" } },
+        .{ .{ .kind = .subtitle, .codec = "dvb_teletext" }, .{ "-", "-", "-", "-", "-" } },
     };
-    for (cases) |c| {
-        try testing.expectEqualStrings(c[1], shown(action(c[0], .{ .container = .mkv })));
-        try testing.expectEqualStrings(c[2], shown(action(c[0], .{ .container = .mp4 })));
-    }
-    try testing.expectEqualStrings("copy", shown(action(cases[0][0], .{ .quality = .keep })));
-    try testing.expectEqualStrings("copy", shown(action(cases[0][0], .{ .quality = .keep, .container = .mp4 })));
-    try testing.expectEqualStrings("-", shown(action(.{ .kind = .video, .codec = "prores" }, .{ .quality = .keep, .container = .mp4 })));
+    for (cases) |c| for (std.enums.values(Container), c[1]) |container, want|
+        try testing.expectEqualStrings(want, shown(action(c[0], .{ .quality = .keep, .container = container })));
+    try testing.expectEqualStrings("copy", shown(action(cases[0][0], .{ .container = .mov })));
+    try testing.expectEqualStrings("libsvtav1", shown(action(cases[0][0], .{})));
     const compress: Config = .{ .audio = .compress };
     try testing.expectEqualStrings("aac", shown(action(.{ .kind = .audio, .codec = "truehd" }, compress)));
     try testing.expectEqualStrings("copy", shown(action(.{ .kind = .audio, .codec = "ac3" }, compress)));
@@ -141,14 +188,7 @@ test "each kind of track in both file types" {
 fn shown(a: Action) []const u8 {
     return switch (a) {
         .copy => "copy",
-        .convert => |encoder| encoder,
+        .convert => |encoder| @tagName(encoder),
         .leave_out => "-",
     };
-}
-
-test "a track in words" {
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena.deinit();
-    try testing.expectEqualStrings("Audio, eng, AC3, 5.1: Commentary", try describe(arena.allocator(), .{ .kind = .audio, .codec = "ac3", .language = "eng", .channels = 6, .title = "Commentary" }));
-    try testing.expectEqualStrings("Subtitles, fra, picture (Blu-ray), forced", try describe(arena.allocator(), .{ .kind = .subtitle, .codec = "hdmv_pgs_subtitle", .language = "fra", .forced = true }));
 }

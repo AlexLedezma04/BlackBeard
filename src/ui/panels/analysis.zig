@@ -1,4 +1,5 @@
-//! Reads the files added to a panel in the background: its `Jobs(Analyzed)`.
+//! Reads the files added to a panel in the background. The panel has a `session`
+//! of files and an `analysis: Jobs(Analyzed)`.
 const std = @import("std");
 const Jobs = @import("../../jobs/jobs.zig").Jobs;
 const probe = @import("../../media/probe.zig");
@@ -26,6 +27,37 @@ pub const Analyzed = struct {
         arena.deinit();
     }
 };
+
+/// `why` says what is wrong with a file that is not taken.
+pub fn add(panel: anytype, gpa: std.mem.Allocator, paths: []const []const u8, why: []const u8) !void {
+    if (paths.len == 0) return;
+    const tools = panel.env.ffmpeg orelse return panel.notice.say(gpa, .failed, "{s}", .{panel.env.ffmpeg_missing});
+    var added: std.ArrayList([]const u8) = .empty;
+    defer added.deinit(gpa);
+    var skipped: std.ArrayList([]const u8) = .empty;
+    defer skipped.deinit(gpa);
+    const was_empty = panel.session.rows.items.len == 0;
+    for (paths) |p| try (if (try panel.session.add(panel.env.io, p)) &added else &skipped).append(gpa, p);
+    try panel.notice.skipped(gpa, skipped.items, why);
+    if (added.items.len == 0) return;
+    if (was_empty) try panel.output.follow(gpa, added.items[0]);
+    try start(&panel.analysis, gpa, tools.ffprobe, added.items);
+}
+
+pub fn poll(panel: anytype, gpa: std.mem.Allocator) !void {
+    while (panel.analysis.take()) |msg| {
+        defer msg.deinit(gpa);
+        try panel.session.analyzed(msg.path, msg.result);
+    }
+}
+
+pub fn clear(panel: anytype, gpa: std.mem.Allocator) void {
+    panel.analysis.cancel();
+    while (panel.analysis.take()) |msg| msg.deinit(gpa);
+    panel.session.clear();
+    panel.table.selected.unsetAll();
+    panel.notice.clear();
+}
 
 pub fn start(jobs: *Jobs(Analyzed), gpa: std.mem.Allocator, ffprobe: []const u8, paths: []const []const u8) !void {
     const owned = try dupeAll(gpa, paths);

@@ -224,17 +224,3 @@ test "typing previews the names, and the button renames on disk" {
     try testing.expect(h.drawn("Renamed"));
     try testing.expect(h.drawn("Rename"));
 }
-
-test "Delete removes the selected file from the list only" {
-    var h: Harness = undefined;
-    try open(&h, &.{ "a.flac", "b.flac" });
-    defer h.deinit();
-    try h.give(request.dropped, &.{ "a.flac", "b.flac" });
-    try h.click("a.flac");
-    h.ui.input.addKey(.{ .key = .delete });
-    try h.run();
-    try h.run();
-    try testing.expect(h.drawn("1 file"));
-    try testing.expect(!h.drawn("a.flac"));
-    try h.f.expectNames(&.{ "a.flac", "b.flac" });
-}

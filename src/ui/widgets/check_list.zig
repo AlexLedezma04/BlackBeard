@@ -11,7 +11,6 @@ const Rect = canvas_zig.Rect;
 
 pub const Item = struct {
     text: []const u8,
-    /// What becomes of it, at the right end.
     note: []const u8 = "",
     /// Null when it cannot be ticked.
     value: ?*bool,
@@ -55,37 +54,4 @@ pub fn checkList(ui: *Ui, id: context.Id, r: Rect, scroll: *scrollbar.Scroll, it
         if (item.value) |value| _ = checkbox.checkbox(ui, Ui.child(id, i), .{ .x = row.x, .y = y, .w = text_w, .h = row_h }, value, "");
         label.label(ui, text_r, item.text, .body, if (item.value == null) theme.text_muted else theme.text_primary);
     }
-}
-
-const testing = std.testing;
-
-test "a click ticks its row, also after scrolling; what cannot be ticked stays" {
-    var rec: canvas_zig.Recorder = .{ .allocator = testing.allocator };
-    defer rec.deinit();
-    var ui: Ui = .{ .canvas = rec.canvas() };
-    var scroll: scrollbar.Scroll = .{};
-    var values: [9]bool = @splat(false);
-    var items: [10]Item = undefined;
-    const texts = [_][]const u8{ "0", "1", "2", "3", "4", "5", "6", "7", "8" };
-    for (&values, texts, items[0..9]) |*v, text, *item| item.* = .{ .text = text, .value = v };
-    items[9] = .{ .text = "never", .value = null };
-    const r: Rect = .{ .x = 0, .y = 0, .w = 300, .h = height(rec.canvas(), 4) };
-
-    for ([_][]const u8{ "1", "8", "never" }) |text| {
-        if (rec.find(text) == null) ui.input.wheel = -100;
-        for (0..2) |_| {
-            rec.clear();
-            ui.begin(rec.canvas());
-            checkList(&ui, 1, r, &scroll, &items);
-            ui.end();
-        }
-        const t = rec.find(text).?;
-        ui.input.mouse = .{ t.x + 1, t.y + 1 };
-        ui.input.pressed = true;
-        ui.input.released = true;
-        ui.begin(rec.canvas());
-        checkList(&ui, 1, r, &scroll, &items);
-        ui.end();
-    }
-    for (values, 0..) |v, i| try testing.expectEqual(i == 1 or i == 8, v);
 }

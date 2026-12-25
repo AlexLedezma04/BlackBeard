@@ -9,6 +9,8 @@ pub const Status = enum {
     completed,
     failed,
     cancelled,
+    /// It cannot be processed, so no batch takes it.
+    skipped,
 
     pub fn text(self: Status) []const u8 {
         return switch (self) {
@@ -17,6 +19,7 @@ pub const Status = enum {
             .completed => "Done",
             .failed => "Failed",
             .cancelled => "Cancelled",
+            .skipped => "Skipped",
         };
     }
 };
@@ -47,10 +50,14 @@ pub const State = struct {
     percent: u8 = 0,
     /// Why it failed.
     message: []const u8 = "",
-    /// The size of the output, once it is there.
     bytes: u64 = 0,
     /// Part of the last batch started.
     in_batch: bool = false,
+
+    /// No batch takes it.
+    pub fn closed(self: State) bool {
+        return self.status == .completed or self.status == .skipped;
+    }
 
     /// `message` must outlive the state.
     pub fn set(self: *State, status: Status, message: []const u8) void {
@@ -58,9 +65,11 @@ pub const State = struct {
     }
 };
 
-/// Everything not completed joins the batch.
+/// Everything not completed or skipped joins the batch.
 pub fn start(rows: anytype) void {
-    for (rows) |*row| row.state = if (row.state.status == .completed) .{ .status = .completed, .bytes = row.state.bytes } else .{ .in_batch = true };
+    for (rows) |*row| {
+        if (row.state.closed()) row.state.in_batch = false else row.state = .{ .in_batch = true };
+    }
 }
 
 pub fn cancel(rows: anytype) void {
@@ -72,7 +81,9 @@ pub fn cancel(rows: anytype) void {
 
 /// What was done was for other settings, so do it again.
 pub fn restart(rows: anytype) void {
-    for (rows) |*row| row.state = .{};
+    for (rows) |*row| if (row.state.status != .skipped) {
+        row.state = .{};
+    };
 }
 
 pub const Counts = struct {
@@ -89,7 +100,7 @@ pub const Counts = struct {
 pub fn count(rows: anytype, which: enum { all, in_batch }) Counts {
     var n: Counts = .{};
     for (rows) |row| {
-        if (which == .in_batch and !row.state.in_batch) continue;
+        if (row.state.status == .skipped or (which == .in_batch and !row.state.in_batch)) continue;
         n.total += 1;
         switch (row.state.status) {
             .completed => n.completed += 1,
@@ -121,16 +132,18 @@ pub fn completedSources(gpa: std.mem.Allocator, rows: anytype) ![]const []const 
 
 const testing = std.testing;
 
-test "a retry takes only what is not completed" {
+test "a retry takes only what is not completed or skipped" {
     const Row = struct { state: State };
     var rows = [_]Row{
         .{ .state = .{ .status = .completed, .in_batch = true } },
         .{ .state = .{ .status = .failed, .message = "why", .in_batch = true } },
         .{ .state = .{} },
+        .{ .state = .{ .status = .skipped, .message = "no video" } },
     };
     start(&rows);
     try testing.expectEqual(State{ .status = .completed }, rows[0].state);
     try testing.expectEqual(State{ .in_batch = true }, rows[1].state);
+    try testing.expectEqualStrings("no video", rows[3].state.message);
     rows[1].state.set(.completed, "");
     cancel(&rows);
     try testing.expectEqual(Counts{ .total = 2, .completed = 1, .cancelled = 1 }, count(&rows, .in_batch));

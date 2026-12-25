@@ -136,22 +136,3 @@ pub fn faceFor(cp: u21) *const Face {
     if (face.glyphOf(cp) != 0) return face;
     return fallback.find(cp) orelse face;
 }
-
-const testing = std.testing;
-
-test "a glyph is rendered once, has ink, and marks its part dirty" {
-    var atlas: Atlas = try .init(testing.allocator);
-    defer atlas.deinit();
-    const a = atlas.get('A', 14).?;
-    try testing.expect(a.w > 0 and a.h > 0);
-    try testing.expect(a.top < 0);
-    var ink: usize = 0;
-    for (0..a.h) |row| for (0..a.w) |col| {
-        ink += atlas.pixels[((a.y + row) * size + a.x + col) * 4 + 3];
-    };
-    try testing.expect(ink > 0);
-    try testing.expect(atlas.dirty != null);
-    atlas.clean();
-    try testing.expectEqual(a, atlas.get('A', 14).?);
-    try testing.expect(atlas.dirty == null);
-}

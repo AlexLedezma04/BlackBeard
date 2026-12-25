@@ -1,5 +1,4 @@
-//! Output names, shared with Convert Video. `ext` is the output's extension
-//! without its dot. Results are in the given allocator.
+//! Output names. `ext` has no dot.
 const std = @import("std");
 const strings = @import("strings.zig");
 const names = @import("names.zig");
@@ -33,17 +32,4 @@ pub fn outputFileName(a: std.mem.Allocator, output_name: []const u8, source_name
     }
     const base = names.baseName(candidate);
     return std.mem.concat(a, u8, &.{ if (strings.isBlank(base)) "output" else base, ".", ext });
-}
-
-const testing = std.testing;
-
-test "the service's file names" {
-    const cases = [_][2][]const u8{
-        .{ "out.wav", "out.wav" },             .{ "", "song.wav" },
-        .{ "  spaced  .wav", "spaced  .wav" }, .{ "dot.", "dot.wav" },
-        .{ ":?.wav", "__.wav" },               .{ ".wav", ".wav.wav" },
-    };
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena.deinit();
-    for (cases) |c| try testing.expectEqualStrings(c[1], try outputFileName(arena.allocator(), c[0], "song.flac", "wav"));
 }

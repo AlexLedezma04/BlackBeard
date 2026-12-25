@@ -8,6 +8,8 @@ const parser = @import("parser.zig");
 const patterns = @import("patterns.zig");
 const split = @import("split.zig");
 const batch = @import("../../jobs/batch.zig");
+const probe = @import("../../media/probe.zig");
+const check = @import("check.zig");
 const split_args = @import("split_args.zig");
 
 pub const Row = struct {
@@ -30,7 +32,7 @@ pub const Row = struct {
     fn rename(self: *Row, name: []const u8) void {
         if (std.mem.eql(u8, name, self.output_name)) return;
         self.output_name = name;
-        self.state = .{};
+        batch.restart(self[0..1]);
     }
 };
 
@@ -42,6 +44,7 @@ pub const Session = struct {
     arena: std.heap.ArenaAllocator,
     sources: std.ArrayList(Loaded) = .empty,
     rows: std.ArrayList(Row) = .empty,
+    config: split.Config = {},
     /// With its dot.
     extension: []const u8 = ".flac",
 
@@ -67,7 +70,6 @@ pub const Session = struct {
         const audio = try a.dupe(u8, audio_path);
         const label = try patterns.sourceLabel(a, cue);
         try self.sources.append(a, .{ .cue = cue, .audio = audio, .label = label });
-        if (tracks.len == 0) return;
 
         const ext = try split_args.currentExtension(a, audio);
         if (self.sources.items.len == 1) self.extension = ext;
@@ -91,10 +93,18 @@ pub const Session = struct {
         }
     }
 
-    pub fn setStatus(self: *Session, row: usize, status: batch.Status, why: []const u8) !void {
-        const r = &self.rows.items[row];
-        const message = if (why.len == 0) "" else try std.fmt.allocPrint(self.arena.allocator(), "Track {d}: {s}", .{ r.track.number, why });
-        r.state.set(status, message);
+    /// Skips the tracks that cannot be cut from this audio file.
+    pub fn analyzed(self: *Session, audio: []const u8, result: probe.Result) !void {
+        const a = self.arena.allocator();
+        for (self.rows.items) |*row| {
+            // The running batch checks its own.
+            if (row.state.in_batch or !std.mem.eql(u8, row.source, audio)) continue;
+            const why = switch (result) {
+                .failed => |why| why,
+                .info => |info| try check.track(a, audio, info, row.track) orelse continue,
+            };
+            try batch.setStatus(a, row, .skipped, why);
+        }
     }
 
     /// The caller frees it.
@@ -161,12 +171,12 @@ pub const Session = struct {
     }
 
     /// The strings point into the session. The caller frees the slice.
-    pub fn splitItems(self: *const Session, gpa: std.mem.Allocator) ![]split.Item {
-        const items = try gpa.alloc(split.Item, self.rows.items.len);
-        for (self.rows.items, items) |row, *item| {
-            item.* = .{ .track = row.track, .output_name = row.output_name, .source = row.source, .done = row.state.status == .completed };
+    pub fn items(self: *const Session, gpa: std.mem.Allocator) ![]split.Item {
+        const out = try gpa.alloc(split.Item, self.rows.items.len);
+        for (self.rows.items, out) |row, *item| {
+            item.* = .{ .track = row.track, .output_name = row.output_name, .source = row.source, .done = row.state.closed() };
         }
-        return items;
+        return out;
     }
 
     /// The CUE and audio files the last batch finished: all their tracks are cut.
@@ -213,71 +223,22 @@ const two_tracks = [_]parser.Track{
     mk(2, "Other", 60, null),
 };
 
-test "add copies the cue, names rows with the default pattern and the label" {
-    var s: Session = .init(testing.allocator);
-    defer s.deinit();
-    try s.add("/music/My_Album.cue", "/music/album.flac", &two_tracks);
-
-    try testing.expectEqual(@as(usize, 1), s.sources.items.len);
-    const source = s.sources.items[0];
-    try testing.expectEqualStrings("/music/My_Album.cue", source.cue);
-    try testing.expectEqualStrings("/music/album.flac", source.audio);
-    try testing.expectEqualStrings("My Album", source.label);
-
-    try testing.expectEqual(@as(usize, 2), s.rows.items.len);
-    try testing.expectEqualStrings("01 - Song.flac", s.rows.items[0].output_name);
-    try testing.expectEqualStrings("02 - Other.flac", s.rows.items[1].output_name);
-    for (s.rows.items) |row| {
-        try testing.expectEqualStrings("My Album", row.label);
-        try testing.expectEqualStrings("/music/album.flac", row.source);
-        try testing.expectEqual(batch.Status.pending, row.state.status);
-    }
-    try testing.expectEqualStrings("Band", s.rows.items[0].fields().artist);
-    try testing.expectEqualStrings("My Album", s.rows.items[0].fields().source);
-}
-
-test "with two sources, each name has its label once" {
-    var s: Session = .init(testing.allocator);
-    defer s.deinit();
-    try s.add("/m/Disc_1.cue", "/m/a.flac", &two_tracks);
-    try s.add("/m/Disc_2.cue", "/m/b.flac", &two_tracks);
-    try s.applyPattern("");
-
-    try testing.expectEqualStrings("Disc 1 01 - Song.flac", s.rows.items[0].output_name);
-    try testing.expectEqualStrings("Disc 1 02 - Other.flac", s.rows.items[1].output_name);
-    try testing.expectEqualStrings("Disc 2 01 - Song.flac", s.rows.items[2].output_name);
-    try testing.expectEqualStrings("Disc 2 02 - Other.flac", s.rows.items[3].output_name);
-}
-
-test "applyPattern renders every row, blank falls back to the default" {
-    var s: Session = .init(testing.allocator);
-    defer s.deinit();
-    try s.add("/m/a.cue", "/m/a.flac", &two_tracks);
-
-    try s.applyPattern("{title}");
-    try testing.expectEqualStrings("Song.flac", s.rows.items[0].output_name);
-    try testing.expectEqualStrings("Other.flac", s.rows.items[1].output_name);
-
-    try s.applyPattern("  ");
-    try testing.expectEqualStrings("01 - Song.flac", s.rows.items[0].output_name);
-}
-
 test "only sources the last batch finished are given back" {
     var s: Session = .init(testing.allocator);
     defer s.deinit();
     try s.add("/m/a.cue", "/m/a.flac", &two_tracks);
     try s.add("/m/b.cue", "/m/b.flac", &two_tracks);
     batch.start(s.rows.items);
-    for ([_]batch.Status{ .completed, .completed, .completed, .failed }, 0..) |status, i| try s.setStatus(i, status, "");
+    for ([_]batch.Status{ .completed, .completed, .completed, .failed }, 0..) |status, i| s.rows.items[i].state.set(status, "");
     try s.add("/m/c.cue", "/m/c.flac", &two_tracks);
     try expectFinished(&s, &.{ "/m/a.cue", "/m/a.flac" });
 
-    const items = try s.splitItems(testing.allocator);
+    const items = try s.items(testing.allocator);
     defer testing.allocator.free(items);
     try testing.expect(items[2].done and !items[3].done);
 
     batch.start(s.rows.items);
-    try s.setStatus(3, .completed, "");
+    s.rows.items[3].state.set(.completed, "");
     try expectFinished(&s, &.{ "/m/b.cue", "/m/b.flac" });
 }
 

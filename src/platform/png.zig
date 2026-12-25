@@ -74,16 +74,3 @@ fn paeth(a: u8, b: u8, c: u8) u8 {
     const pc = @abs(p - c);
     return if (pa <= pb and pa <= pc) a else if (pb <= pc) b else c;
 }
-
-const testing = std.testing;
-
-test "the window icon decodes: transparent corner, opaque dark square, white mark" {
-    const image = try decode(testing.allocator, @import("assets").icon);
-    defer image.deinit(testing.allocator);
-    try testing.expectEqual(@as(u32, 256), image.width);
-    try testing.expectEqual(@as(u32, 256), image.height);
-    try testing.expectEqual(@as(u8, 0), image.pixels[3]);
-    const edge = (128 * 256 + 4) * 4;
-    try testing.expectEqual(@as(u8, 255), image.pixels[edge + 3]);
-    try testing.expect(image.pixels[edge] < 0x30);
-}

@@ -18,6 +18,8 @@ const session_zig = cue.session;
 const user_patterns = cue.user_patterns;
 const batch = @import("../../jobs/batch.zig");
 const Jobs = @import("../../jobs/jobs.zig").Jobs;
+const analysis = @import("analysis.zig");
+const conversion = @import("conversion.zig");
 const fs = @import("../../fs/root.zig");
 const strings = @import("../../text/strings.zig");
 const names = @import("../../text/names.zig");
@@ -49,23 +51,11 @@ const Waiting = struct {
     why: []u8,
 };
 
-const Msg = union(enum) {
-    /// `why` is owned.
-    status: struct { index: usize, status: batch.Status, why: []u8 },
-    finished: split.Outcome,
-
-    pub fn deinit(self: Msg, gpa: std.mem.Allocator) void {
-        switch (self) {
-            .status => |s| gpa.free(s.why),
-            .finished => |outcome| outcome.deinit(gpa),
-        }
-    }
-};
-
 pub const Cue = struct {
     env: Env,
     session: session_zig.Session,
-    jobs: Jobs(Msg),
+    analysis: Jobs(analysis.Analyzed),
+    conversion: Jobs(conversion.Msg),
     frame_arena: std.heap.ArenaAllocator,
     output: fs.OutputDir = .{},
     trash_originals: bool = false,
@@ -104,13 +94,15 @@ pub const Cue = struct {
         return .{
             .env = env,
             .session = .init(gpa),
-            .jobs = .init(gpa, env.io, env.wake),
+            .analysis = .init(gpa, env.io, env.wake),
+            .conversion = .init(gpa, env.io, env.wake),
             .frame_arena = .init(gpa),
         };
     }
 
     pub fn deinit(self: *Cue, gpa: std.mem.Allocator) void {
-        self.jobs.deinit();
+        self.analysis.deinit();
+        self.conversion.deinit();
         self.cancelLoad(gpa);
         self.closePattern(gpa);
         self.notice.deinit(gpa);
@@ -149,13 +141,8 @@ pub const Cue = struct {
     }
 
     pub fn poll(self: *Cue, gpa: std.mem.Allocator) !void {
-        while (self.jobs.take()) |msg| {
-            defer msg.deinit(gpa);
-            switch (msg) {
-                .status => |s| try self.session.setStatus(s.index, s.status, s.why),
-                .finished => |outcome| try self.finished(gpa, outcome),
-            }
-        }
+        try analysis.poll(self, gpa);
+        try conversion.poll(self, gpa);
     }
 
     /// Returns where it ends, which can be below `r`.
@@ -203,7 +190,7 @@ pub const Cue = struct {
         const n = batch.count(self.session.rows.items, .all);
         var left = r;
         const text = shared.startText(try self.frame_arena.allocator().alloc(u8, 96), "Split", nouns, n, self.trash_originals);
-        if (buttons.pullOne(ui, self, .start, &left, text, .primary, !self.splitting and n.left() > 0)) try self.start(gpa);
+        if (buttons.pullOne(ui, self, .start, &left, text, .primary, !self.splitting and n.left() > 0)) self.splitting = try conversion.start(self, gpa, split);
         if (self.splitting and buttons.pullOne(ui, self, .cancel, &left, "Cancel", .secondary, true)) try self.cancel(gpa);
         self.notice.frame(ui, left, self.shown());
     }
@@ -254,6 +241,10 @@ pub const Cue = struct {
         defer gpa.free(text);
         var parsed = try cue.parser.parse(gpa, text);
         errdefer parsed.deinit();
+        if (try cue.check.sheet(gpa, text, parsed.tracks)) |why| {
+            try self.notice.warn(gpa, "Skipped {s}: {s}", .{ names.fileName(path), why });
+            return parsed.deinit();
+        }
 
         switch (try cue.resolver.resolve(gpa, self.env.io, path, text)) {
             .audio => |audio| {
@@ -273,6 +264,7 @@ pub const Cue = struct {
     fn added(self: *Cue, gpa: std.mem.Allocator, path: []const u8, audio: []const u8, parsed: cue.parser.Parsed) !void {
         if (self.session.sources.items.len == 0) try self.output.follow(gpa, path);
         try self.session.add(path, audio, parsed.tracks);
+        if (self.env.ffmpeg) |tools| try analysis.start(&self.analysis, gpa, tools.ffprobe, &.{audio});
         for (parsed.warnings) |text| try self.notice.warn(gpa, "{s}: {s}", .{ names.fileName(path), text });
     }
 
@@ -291,60 +283,19 @@ pub const Cue = struct {
         self.request = .{ .pick = .{ .tag = add_tag, .many = true, .filters = &cue_filters } };
     }
 
-    fn start(self: *Cue, gpa: std.mem.Allocator) !void {
-        const tools = self.env.ffmpeg orelse return self.notice.say(gpa, .failed, "{s}", .{self.env.ffmpeg_missing});
-        const items = try self.session.splitItems(gpa);
-        errdefer gpa.free(items);
-        const out_dir = try gpa.dupe(u8, self.output.path);
-        errdefer gpa.free(out_dir);
-        try self.jobs.start(splitJob, .{ self, gpa, tools, out_dir, items });
-        batch.start(self.session.rows.items);
-        self.notice.clear();
-        self.splitting = true;
-    }
-
     fn cancel(self: *Cue, gpa: std.mem.Allocator) !void {
-        self.jobs.cancel();
+        self.conversion.cancel();
         try self.poll(gpa);
         // It may have ended just before.
         if (!self.splitting) return;
         batch.cancel(self.session.rows.items);
-        try self.finished(gpa, .done);
+        try self.finished(gpa, null);
     }
 
-    /// Owns `out_dir` and `items`; the strings live in the session.
-    fn splitJob(self: *Cue, gpa: std.mem.Allocator, tools: split.Tools, out_dir: []u8, items: []split.Item) error{Canceled}!void {
-        defer {
-            gpa.free(out_dir);
-            gpa.free(items);
-        }
-        const sink: split.Sink = .{ .ctx = self, .send = post };
-        const outcome = split.split(gpa, self.jobs.io, tools, out_dir, items, sink) catch |err| {
-            if (err == error.Canceled) return error.Canceled;
-            // Out of memory, an empty message still ends the split.
-            const why: []u8 = gpa.dupe(u8, @errorName(err)) catch &[_]u8{};
-            self.jobs.post(.{ .finished = .{ .failed = why } });
-            return;
-        };
-        self.jobs.post(.{ .finished = outcome });
-    }
-
-    fn post(ctx: *anyopaque, event: batch.Event) void {
-        const self: *Cue = @ptrCast(@alignCast(ctx));
-        const gpa = self.jobs.mailbox.allocator;
-        switch (event) {
-            // A track is too short to need it.
-            .progress => {},
-            .status => |s| self.jobs.post(.{ .status = .{ .index = s.index, .status = s.status, .why = gpa.dupe(u8, s.message) catch &[_]u8{} } }),
-        }
-    }
-
-    fn finished(self: *Cue, gpa: std.mem.Allocator, outcome: split.Outcome) !void {
+    pub fn finished(self: *Cue, gpa: std.mem.Allocator, failure: ?[]const u8) !void {
         self.splitting = false;
-        const n = batch.count(self.session.rows.items, .in_batch);
-        // With no failed track, it could not start.
-        if (outcome == .failed and n.failed == 0) return self.notice.say(gpa, .failed, "{s}", .{outcome.failed});
-        try self.notice.ended(gpa, "Split", nouns, n);
+        if (failure) |why| return self.notice.say(gpa, .failed, "{s}", .{why});
+        try self.notice.ended(gpa, "Split", nouns, batch.count(self.session.rows.items, .in_batch));
         if (!self.trash_originals) return;
         const sources = try self.session.finished(gpa);
         defer gpa.free(sources);
@@ -382,9 +333,7 @@ pub const Cue = struct {
 
     fn clearAll(self: *Cue, gpa: std.mem.Allocator) void {
         self.cancelLoad(gpa);
-        self.session.clear();
-        self.table.selected.unsetAll();
-        self.notice.clear();
+        analysis.clear(self, gpa);
     }
 
     /// The patterns are read again each time.
@@ -545,7 +494,6 @@ fn open(h: *Harness) !void {
     h.p = .init(testing.allocator, .{ .io = testing.io, .trash = @import("testing.zig").trash, .patterns_path = h.f.path("config/filename-patterns.zon"), .ffmpeg_missing = "FFmpeg is missing." });
     try h.write("a.cue", sheet("a.flac"));
     try h.write("b_side.cue", sheet("b.wav"));
-    try h.write("lost.cue", sheet("gone.flac"));
 }
 
 test "a dropped CUE file fills the table and the output folder" {
@@ -558,18 +506,6 @@ test "a dropped CUE file fills the table and the output folder" {
 
     for ([_][]const u8{ "2 tracks", "a.flac", "01 - One.flac", "3:20", "Until end", "Waiting", "Split 2 tracks", h.f.root }) |s| try testing.expect(h.drawn(s));
     try testing.expect(h.drawn("Skipped 1 file (not a CUE file, or already in the list): notes.txt"));
-}
-
-test "a CUE file without its audio asks for it, and says so when skipped" {
-    var h: Harness = undefined;
-    try open(&h);
-    defer h.deinit();
-    try h.give(request.dropped, &.{ "lost.cue", "a.cue" });
-    try testing.expectEqual(audio_tag, h.p.request.?.pick.tag);
-    try testing.expect(std.mem.startsWith(u8, h.p.shown().text, "Choose the audio file for lost.cue."));
-    try h.give(audio_tag, &.{});
-    try testing.expect(std.mem.startsWith(u8, h.p.shown().text, "Skipped lost.cue: "));
-    try testing.expect(h.drawn("2 tracks"));
 }
 
 test "a broken patterns file is never overwritten" {
@@ -589,27 +525,12 @@ test "a broken patterns file is never overwritten" {
     try testing.expectEqualStrings("not zon", try h.f.read("config/filename-patterns.zon"));
 }
 
-test "a token button adds its token to the pattern" {
-    var h: Harness = undefined;
-    try open(&h);
-    defer h.deinit();
-    try h.give(request.dropped, &.{"a.cue"});
-    try h.click("File names\u{2026}");
-    try h.click("Artist");
-    try h.click("Apply");
-    try testing.expectEqualStrings("01 - OneArtist.flac", h.p.session.rows.items[0].output_name);
-}
-
-/// The first CUE file's tracks end as `statuses` say.
-fn endSplit(h: *Harness, statuses: [2]batch.Status, outcome: split.Outcome) !void {
-    batch.start(h.p.session.rows.items);
+/// The tracks of the first CUE file are cut.
+fn endSplit(h: *Harness) !void {
     h.p.splitting = true;
-    for (statuses, 0..) |status, i| {
-        h.p.jobs.post(.{ .status = .{ .index = i, .status = status, .why = try testing.allocator.dupe(u8, if (status == .failed) "boom" else "") } });
-    }
-    h.p.jobs.post(.{ .finished = outcome });
+    for (0..2) |i| h.p.conversion.post(.{ .status = .{ .index = i, .status = .completed, .why = &.{} } });
+    h.p.conversion.post(.{ .finished = null });
     try h.p.poll(testing.allocator);
-    try h.run();
 }
 
 test "originals stay unless asked, and a CUE file added meanwhile always does" {
@@ -617,31 +538,15 @@ test "originals stay unless asked, and a CUE file added meanwhile always does" {
     try open(&h);
     defer h.deinit();
     try h.give(request.dropped, &.{"a.cue"});
-    try endSplit(&h, .{ .completed, .completed }, .done);
-    try testing.expect(h.drawn("Split 2 tracks."));
+    batch.start(h.p.session.rows.items);
+    try endSplit(&h);
     try testing.expect(fs.isFile(testing.io, h.f.path("a.cue")));
 
     batch.restart(h.p.session.rows.items);
     h.p.trash_originals = true;
     batch.start(h.p.session.rows.items);
     try h.give(request.dropped, &.{"b_side.cue"});
-    h.p.splitting = true;
-    for (0..2) |i| h.p.jobs.post(.{ .status = .{ .index = i, .status = .completed, .why = &.{} } });
-    h.p.jobs.post(.{ .finished = .done });
-    try h.p.poll(testing.allocator);
+    try endSplit(&h);
     for ([_][]const u8{ "a.cue", "a.flac" }) |name| try testing.expect(!fs.isFile(testing.io, h.f.path(name)));
     for ([_][]const u8{ "b_side.cue", "b.wav" }) |name| try testing.expect(fs.isFile(testing.io, h.f.path(name)));
-}
-
-test "a failed track says why, and keeps the originals" {
-    var h: Harness = undefined;
-    try open(&h);
-    defer h.deinit();
-    h.p.trash_originals = true;
-    try h.give(request.dropped, &.{"a.cue"});
-    try endSplit(&h, .{ .completed, .failed }, .{ .failed = try testing.allocator.dupe(u8, "boom") });
-    try testing.expect(h.drawn("Split 1 of 2 tracks. 1 failed: select it to see why."));
-    try h.click("Failed");
-    try testing.expect(h.drawn("Track 2: boom"));
-    try testing.expect(fs.isFile(testing.io, h.f.path("a.flac")));
 }

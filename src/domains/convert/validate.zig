@@ -20,6 +20,7 @@ pub const Task = struct {
 
 pub fn task(arena: std.mem.Allocator, io: std.Io, t: Task) Error!?[]const u8 {
     if (try fs.check.sourceFile(arena, io, t.path)) |why| return why;
+    if (t.info) |info| if (info.noAudio()) |why| return why;
     if (try noUpgrade(arena, t.config, t.info)) |why| return why;
     if (try lossyToLossless(arena, t)) |why| return why;
     return nothingToDo(arena, t);

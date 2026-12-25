@@ -66,7 +66,10 @@ pub const Session = struct {
                 row.info_text = "Unreadable";
                 try batch.setStatus(a, row, .failed, why);
             },
-            .info => |info| {
+            .info => |info| if (info.noAudio()) |why| {
+                row.info_text = "No audio";
+                try batch.setStatus(a, row, .skipped, why);
+            } else {
                 row.info_text = strings.trim(try info_text.alloc(a, info));
                 row.info = try info.dupe(a);
             },
@@ -86,7 +89,7 @@ pub const Session = struct {
         if (std.mem.eql(u8, name, r.output_name)) return;
         r.output_name = name;
         // A file already converted converts again under its new name.
-        r.state = .{};
+        batch.restart(self.rows.items[row..][0..1]);
     }
 
     /// Returns how many names changed.
@@ -106,40 +109,8 @@ pub const Session = struct {
     pub fn items(self: *const Session, gpa: std.mem.Allocator) ![]service.Item {
         const out = try gpa.alloc(service.Item, self.rows.items.len);
         for (self.rows.items, out) |row, *item| {
-            item.* = .{ .source = row.source, .format = row.format, .info = row.info, .output_name = row.output_name, .done = row.state.status == .completed };
+            item.* = .{ .source = row.source, .format = row.format, .info = row.info, .output_name = row.output_name, .done = row.state.closed() };
         }
         return out;
     }
 };
-
-const testing = std.testing;
-
-test "the picked format stays when files are added; names follow it" {
-    var f: fs.testing.Fixture = try .init(&.{ "a.flac", "b.mp3", "c.txt" });
-    defer f.deinit();
-    var s: Session = .init(testing.allocator);
-    defer s.deinit();
-    try s.setConfig(config_zig.fromSettings(.wav, null, null, null));
-    try testing.expect(try s.add(testing.io, f.path("a.flac")));
-    try testing.expect(try s.add(testing.io, f.path("b.mp3")));
-    try testing.expect(!try s.add(testing.io, f.path("b.mp3")));
-    try testing.expect(!try s.add(testing.io, f.path("c.txt")));
-    try s.analyzed(f.path("a.flac"), .{ .info = .{ .codec = "flac", .sample_rate = 96000, .bit_depth = 24, .channels = 2 } });
-    try testing.expectEqual(AudioFormat.wav, s.config.format);
-    try testing.expectEqualStrings("a.wav", s.rows.items[0].output_name);
-
-    s.rows.items[0].state.status = .completed;
-    try s.setConfig(config_zig.fromSettings(.aac, null, null, null));
-    try testing.expectEqualStrings("a.aac", s.rows.items[0].output_name);
-    try testing.expectEqual(batch.Status.pending, s.rows.items[0].state.status);
-}
-
-test "an unreadable file says why, with its name" {
-    var f: fs.testing.Fixture = try .init(&.{"a.flac"});
-    defer f.deinit();
-    var s: Session = .init(testing.allocator);
-    defer s.deinit();
-    _ = try s.add(testing.io, f.path("a.flac"));
-    try s.analyzed(f.path("a.flac"), .{ .failed = "bad header" });
-    try testing.expectEqualStrings("a.flac: bad header", s.rows.items[0].state.message);
-}

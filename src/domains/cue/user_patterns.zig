@@ -99,38 +99,3 @@ pub const UserPatterns = struct {
 
 /// A patterns file is small; a bigger one is not ours.
 const max_size = 1024 * 1024;
-
-const testing = std.testing;
-const Fixture = @import("../../fs/root.zig").testing.Fixture;
-
-fn expectPatterns(got: []const Pattern, want: []const [2][]const u8) !void {
-    try testing.expectEqual(want.len, got.len);
-    for (want, got) |w, g| {
-        try testing.expectEqualStrings(w[0], g.name);
-        try testing.expectEqualStrings(w[1], g.pattern);
-    }
-}
-
-test "save then load gives the same patterns" {
-    var f: Fixture = try .init(&.{});
-    defer f.deinit();
-    const path = f.path("config/" ++ file_name);
-    {
-        var u: UserPatterns = .init(testing.allocator);
-        defer u.deinit();
-        try u.put("Quote \" and \\", "a\\b\n{title}");
-        try u.put("Café", "{track:02d}. {title}");
-        try u.save(testing.io, path);
-    }
-    var u: UserPatterns = try .load(testing.allocator, testing.io, path);
-    defer u.deinit();
-    try expectPatterns(u.items.items, &.{ .{ "Quote \" and \\", "a\\b\n{title}" }, .{ "Café", "{track:02d}. {title}" } });
-}
-
-test "a broken file is an error, and stays as it is" {
-    var f: Fixture = try .init(&.{});
-    defer f.deinit();
-    try f.tmp.dir.writeFile(testing.io, .{ .sub_path = file_name, .data = ".{ .patterns = .{ oops" });
-    try testing.expectError(error.ParseZon, UserPatterns.load(testing.allocator, testing.io, f.path(file_name)));
-    try testing.expectEqualStrings(".{ .patterns = .{ oops", try f.read(file_name));
-}

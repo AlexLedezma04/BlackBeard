@@ -1,5 +1,6 @@
 //! Split Album.
 
+pub const check = @import("check.zig");
 pub const parser = @import("parser.zig");
 pub const patterns = @import("patterns.zig");
 pub const read = @import("read.zig");

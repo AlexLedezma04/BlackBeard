@@ -1,5 +1,4 @@
-//! The conversion batch. Runs on worker threads; cancelling kills the running
-//! ffmpeg.
+//! The conversion batch. Runs on worker threads.
 const std = @import("std");
 const names = @import("../../text/names.zig");
 const fs = @import("../../fs/root.zig");
@@ -10,7 +9,7 @@ const probe = @import("../../media/probe.zig");
 const MediaInfo = probe.MediaInfo;
 const encode = @import("../../media/encode.zig");
 const Encode = encode.Encode;
-const Config = @import("config.zig").Config;
+pub const Config = @import("config.zig").Config;
 const validate = @import("validate.zig");
 const args_zig = @import("args.zig");
 const naming = @import("../../text/naming.zig");
@@ -27,20 +26,14 @@ pub const Item = struct {
     /// Null when it was not analyzed yet.
     info: ?MediaInfo,
     output_name: []const u8,
-    /// Its output is already there, so it is left alone.
     done: bool = false,
 };
 
 pub const Tools = @import("../../tools/locate.zig").Ffmpeg;
 
-/// A few files at a time; a failure does not stop the rest. Returns why the batch
-/// could not start, in `gpa`. Failing or cancelling deletes the half-written output.
+/// Returns why the batch could not start, in `gpa`.
 pub fn convert(gpa: std.mem.Allocator, io: std.Io, tools: Tools, out_dir: []const u8, config: Config, items: []const Item, sink: Sink) Error!?[]u8 {
-    {
-        var arena: std.heap.ArenaAllocator = .init(gpa);
-        defer arena.deinit();
-        if (try fs.check.outputDirectory(arena.allocator(), io, out_dir)) |why| return try gpa.dupe(u8, why);
-    }
+    if (try fs.check.outputDirectory(gpa, io, out_dir)) |why| return why;
     const converter: Conversion = .{ .gpa = gpa, .io = io, .tools = tools, .out_dir = out_dir, .config = config, .items = items, .sink = sink };
     try parallel.forEach(io, items.len, &converter, Conversion.one);
     return null;
@@ -76,7 +69,7 @@ const Conversion = struct {
         };
         const target = try e.reserve(b.out_dir, try naming.outputFileName(e.a, item.output_name, names.fileName(item.source), b.config.format.extension()));
         return switch (try args_zig.build(e.a, b.tools.ffmpeg, item.source, target, b.config, info)) {
-            .argv => |argv| e.run(argv),
+            .argv => |argv| try e.run(argv) orelse e.cutShort(),
             .invalid => |why| why,
         };
     }

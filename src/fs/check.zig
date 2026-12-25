@@ -10,9 +10,9 @@ pub fn sourceFile(arena: std.mem.Allocator, io: std.Io, path: []const u8) error{
     return null;
 }
 
-pub fn outputDirectory(arena: std.mem.Allocator, io: std.Io, path: []const u8) error{OutOfMemory}!?[]const u8 {
-    const st = fs.stat(io, path) orelse return try std.fmt.allocPrint(arena, "Output directory does not exist: {s}", .{path});
-    if (st.kind != .directory) return try std.fmt.allocPrint(arena, "Output path is not a directory: {s}", .{path});
-    std.Io.Dir.cwd().access(io, path, .{ .write = true }) catch return try std.fmt.allocPrint(arena, "Cannot write to output directory: {s}", .{path});
+pub fn outputDirectory(a: std.mem.Allocator, io: std.Io, path: []const u8) error{OutOfMemory}!?[]u8 {
+    const st = fs.stat(io, path) orelse return try std.fmt.allocPrint(a, "Output directory does not exist: {s}", .{path});
+    if (st.kind != .directory) return try std.fmt.allocPrint(a, "Output path is not a directory: {s}", .{path});
+    std.Io.Dir.cwd().access(io, path, .{ .write = true }) catch return try std.fmt.allocPrint(a, "Cannot write to output directory: {s}", .{path});
     return null;
 }

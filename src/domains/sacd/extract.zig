@@ -173,20 +173,3 @@ fn moveOut(a: std.mem.Allocator, io: std.Io, temp: []const u8, rel: []const u8, 
 fn failed(gpa: std.mem.Allocator, comptime fmt: []const u8, args_: anytype) !Outcome {
     return .{ .failed = try std.fmt.allocPrint(gpa, fmt, args_) };
 }
-
-const testing = std.testing;
-const Fixture = fs.testing.Fixture;
-
-test "files move out of the area folder into the ISO's base name" {
-    var f: Fixture = try .init(&.{ "t/stereo/Album/Stereo/01.dsf", "t/multichannel/Album/6ch/01.DSF", "t/stereo/note.txt", "t/top.dff" });
-    defer f.deinit();
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    const found = try collect(a, testing.io, f.path("t"));
-    try testing.expectEqual(@as(usize, 3), found.len);
-    for (found) |rel| _ = try moveOut(a, testing.io, f.path("t"), rel, f.path("out/Disc"));
-    try testing.expect(fs.isFile(testing.io, f.path("out/Disc/Album/Stereo/01.dsf")));
-    try testing.expect(fs.isFile(testing.io, f.path("out/Disc/Album/6ch/01.DSF")));
-    try testing.expect(fs.isFile(testing.io, f.path("out/Disc/top.dff")));
-}

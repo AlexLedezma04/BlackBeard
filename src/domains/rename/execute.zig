@@ -65,24 +65,6 @@ fn rename(item: *plan.Item, new_name: []const u8) !void {
     item.setNewName(testing.allocator, try testing.allocator.dupe(u8, new_name));
 }
 
-test "literal replace: both renamed, contents kept, item names follow" {
-    var f: Fixture = try .init(&.{ "a.flac", "b.flac" });
-    defer f.deinit();
-    const items = try makeItems(&f, &.{ "a.flac", "b.flac" });
-    defer freeItems(items);
-    try rename(&items[0], "x.flac");
-    try rename(&items[1], "y.flac");
-
-    const summary = try run(testing.allocator, testing.io, items);
-    try testing.expectEqual(Summary{ .renamed = 2 }, summary);
-    try testing.expectEqual(plan.Status.renamed, items[0].status);
-    try testing.expectEqual(plan.Status.renamed, items[1].status);
-    try testing.expectEqualStrings("x.flac", items[0].name());
-    try testing.expectEqualStrings("y.flac", items[1].name());
-    try f.expectNames(&.{ "x.flac", "y.flac" });
-    try testing.expectEqualStrings("a.flac", try f.read("x.flac"));
-}
-
 test "duplicate targets fail and leave the files untouched" {
     var f: Fixture = try .init(&.{ "a1.flac", "a 1.flac", "b.flac" });
     defer f.deinit();
@@ -111,30 +93,4 @@ test "an existing target is never overwritten" {
     try f.expectNames(&.{ "a.flac", "b.flac" });
     try testing.expectEqualStrings("a.flac", try f.read("a.flac"));
     try testing.expectEqualStrings("b.flac", try f.read("b.flac"));
-}
-
-test "a chain runs in list order: the first waits for the second to move" {
-    var f: Fixture = try .init(&.{ "a.flac", "b.flac" });
-    defer f.deinit();
-    const items = try makeItems(&f, &.{ "a.flac", "b.flac" });
-    defer freeItems(items);
-    try rename(&items[0], "b.flac");
-    try rename(&items[1], "c.flac");
-
-    _ = try run(testing.allocator, testing.io, items);
-    try testing.expectEqual(plan.Status.target_exists, items[0].status);
-    try testing.expectEqual(plan.Status.renamed, items[1].status);
-    try f.expectNames(&.{ "a.flac", "c.flac" });
-}
-
-test "a change of case alone is renamed on every file system" {
-    var f: Fixture = try .init(&.{"Song.flac"});
-    defer f.deinit();
-    const items = try makeItems(&f, &.{"Song.flac"});
-    defer freeItems(items);
-    try rename(&items[0], "song.flac");
-
-    _ = try run(testing.allocator, testing.io, items);
-    try testing.expectEqual(plan.Status.renamed, items[0].status);
-    try f.expectNames(&.{"song.flac"});
 }

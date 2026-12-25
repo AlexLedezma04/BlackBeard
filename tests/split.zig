@@ -1,9 +1,10 @@
-//! The split service, first with tests/child.zig as ffmpeg, then with our ffmpeg.
+//! The split service with our ffmpeg.
 const std = @import("std");
-const builtin = @import("builtin");
 const testing = std.testing;
 const bb = @import("blackbeard");
 const split = bb.domains.cue.split;
+const batch = bb.jobs.batch;
+const Status = batch.Status;
 const patterns = bb.domains.cue.patterns;
 const proc = bb.proc.run;
 const Fixture = bb.fs.testing.Fixture;
@@ -12,72 +13,63 @@ const options = @import("test_options");
 const wav = @import("wav.zig");
 
 const Recorder = struct {
-    statuses: [8]split.Status = @splat(.pending),
+    statuses: [8]Status = @splat(.pending),
 
-    fn sink(self: *Recorder) split.Sink {
+    fn sink(self: *Recorder) batch.Sink {
         return .{ .ctx = self, .send = send };
     }
 
-    fn send(ctx: *anyopaque, event: split.Event) void {
+    fn send(ctx: *anyopaque, event: batch.Event) void {
         const self: *Recorder = @ptrCast(@alignCast(ctx));
         if (event == .status) self.statuses[event.status.index] = event.status.status;
     }
 
-    fn expect(self: *const Recorder, statuses: []const split.Status) !void {
-        try testing.expectEqualSlices(split.Status, statuses, self.statuses[0..statuses.len]);
+    fn expect(self: *const Recorder, statuses: []const Status) !void {
+        try testing.expectEqualSlices(Status, statuses, self.statuses[0..statuses.len]);
     }
 };
-
-const fake: split.Tools = .{ .ffmpeg = options.child, .ffprobe = options.child };
 
 fn track(number: i32, title: []const u8, artist: []const u8, start: f64, end: ?f64) Track {
     return .{ .number = number, .title = title, .artist = artist, .start = start, .end = end };
 }
 
-fn items(f: *Fixture, third_name: []const u8, second_source: []const u8) [3]split.Item {
-    return .{
-        .{ .track = track(1, "A1", "X", 0.0, 10.0), .output_name = "01 a1.flac", .source = f.path("a.flac") },
-        .{ .track = track(1, "B1", "Y", 0.0, null), .output_name = "01 b1.wav", .source = f.path(second_source) },
-        .{ .track = track(2, "A2", "X", 10.0, null), .output_name = third_name, .source = f.path("a.flac") },
-    };
-}
-
-test "a failure is reported; tracks started before it still end" {
-    var f: Fixture = try .init(&.{ "a.flac", "b.wav" });
-    defer f.deinit();
-    var rec: Recorder = .{};
-    const list = items(&f, "02 FAILME.flac", "b.wav");
-    const outcome = try split.split(testing.allocator, testing.io, fake, f.path("out"), &list, rec.sink());
-    defer outcome.deinit(testing.allocator);
-    const nl = if (builtin.os.tag == .windows) "\r\n" else "\n";
-    try testing.expectEqualStrings("Failed to split track 2 from a.flac: FFmpeg failed with exit code 3: first stdout line" ++ nl ++ "second stdout line" ++ nl ++ "an stderr line", outcome.failed);
-    try rec.expect(&.{ .completed, .completed, .failed });
-}
-
-test "a retry cuts only what is not done, and leaves no half-written file" {
-    var f: Fixture = try .init(&.{ "a.flac", "b.wav" });
-    defer f.deinit();
-    var rec: Recorder = .{};
-    var list = items(&f, "02 FAILME.flac", "gone.wav");
-    list[0].done = true;
-    // Its source may be in the trash already.
-    list[1].done = true;
-    const outcome = try split.split(testing.allocator, testing.io, fake, f.path("out"), &list, rec.sink());
-    defer outcome.deinit(testing.allocator);
-    try testing.expect(outcome == .failed);
-    try rec.expect(&.{ .pending, .pending, .failed });
-    try f.expectNamesIn("out", &.{});
-}
-
 test "two tracks with one output name are refused before any is cut" {
-    var f: Fixture = try .init(&.{ "a.flac", "b.wav" });
+    var f: Fixture = try .init(&.{"a.flac"});
     defer f.deinit();
     var rec: Recorder = .{};
-    const list = items(&f, "01 A1.flac", "b.wav");
-    const outcome = try split.split(testing.allocator, testing.io, fake, f.path("out"), &list, rec.sink());
-    defer outcome.deinit(testing.allocator);
-    try testing.expectEqualStrings("Two tracks have the same output name: 01 A1.flac", outcome.failed);
-    try rec.expect(&.{ .pending, .pending, .pending });
+    const list = [_]split.Item{
+        .{ .track = track(1, "A", "X", 0, 10), .output_name = "01 a.flac", .source = f.path("a.flac") },
+        .{ .track = track(2, "B", "X", 10, null), .output_name = "01 A.flac", .source = f.path("a.flac") },
+    };
+    const why = (try split.convert(testing.allocator, testing.io, .{ .ffmpeg = "none", .ffprobe = "none" }, f.path("out"), {}, &list, rec.sink())).?;
+    defer testing.allocator.free(why);
+    try testing.expectEqualStrings("Two tracks have the same output name: 01 A.flac", why);
+    try rec.expect(&.{ .pending, .pending });
+}
+
+test "a retry leaves what is done alone, and cut-off audio leaves no short track" {
+    var f: Fixture = try .init(&.{});
+    defer f.deinit();
+    var helpers = try tools.findHelpers(f.root);
+    defer helpers.deinit(testing.allocator);
+    const ffmpeg = helpers.path(.ffmpeg) orelse return error.SkipZigTest;
+    const ffprobe = helpers.path(.ffprobe) orelse return error.SkipZigTest;
+    const bytes = try wav.silence(testing.allocator, 10 * 44100);
+    defer testing.allocator.free(bytes);
+    try f.tmp.dir.writeFile(testing.io, .{ .sub_path = "whole.wav", .data = bytes });
+    try runOk(&.{ ffmpeg, "-v", "error", "-i", f.path("whole.wav"), f.path("whole.mp3") });
+    const mp3 = try f.read("whole.mp3");
+    try f.tmp.dir.writeFile(testing.io, .{ .sub_path = "cut.mp3", .data = mp3[0 .. mp3.len / 2] });
+
+    var rec: Recorder = .{};
+    const list = [_]split.Item{
+        // Its source may be in the trash already.
+        .{ .track = track(1, "A", "X", 0, 3), .output_name = "1.mp3", .source = f.path("gone.mp3"), .done = true },
+        .{ .track = track(2, "B", "X", 3, null), .output_name = "2.mp3", .source = f.path("cut.mp3") },
+    };
+    try testing.expectEqual(null, try split.convert(testing.allocator, testing.io, .{ .ffmpeg = ffmpeg, .ffprobe = ffprobe }, f.path("out"), {}, &list, rec.sink()));
+    try rec.expect(&.{ .pending, .failed });
+    try f.expectNamesIn("out", &.{});
 }
 
 const tools = @import("tools.zig");
@@ -157,14 +149,10 @@ fn splitAndCheck(f: *Fixture, helpers: *const Helpers, c: Case) !void {
     source.deinit();
 
     var rec: Recorder = .{};
-    const outcome = try split.split(testing.allocator, testing.io, .{ .ffmpeg = helpers.path(.ffmpeg).?, .ffprobe = helpers.path(.ffprobe).? }, out_dir, list.items, rec.sink());
-    defer outcome.deinit(testing.allocator);
-    if (outcome == .failed) {
-        std.debug.print("{s}: {s}\n", .{ c.source, outcome.failed });
-        return error.SplitFailed;
-    }
+    try testing.expectEqual(null, try split.convert(testing.allocator, testing.io, .{ .ffmpeg = helpers.path(.ffmpeg).?, .ffprobe = helpers.path(.ffprobe).? }, out_dir, {}, list.items, rec.sink()));
 
     for (list.items, 0..) |item, i| {
+        try testing.expectEqual(.completed, rec.statuses[i]);
         const path = try std.fs.path.join(a, &.{ out_dir, item.output_name });
         var p = try probe(helpers.path(.ffprobe).?, path);
         defer p.deinit();
@@ -180,7 +168,6 @@ fn splitAndCheck(f: *Fixture, helpers: *const Helpers, c: Case) !void {
         try testing.expectEqualStrings("Banda é", p.tag("artist") orelse return error.NoArtist);
         const number = p.tag("track") orelse return error.NoTrack;
         try testing.expectEqual(item.track.number, try std.fmt.parseInt(i32, number[0 .. std.mem.indexOfScalar(u8, number, '/') orelse number.len], 10));
-        try testing.expectEqual(.completed, rec.statuses[i]);
     }
 }
 

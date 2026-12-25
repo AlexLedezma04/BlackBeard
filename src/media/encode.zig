@@ -1,5 +1,4 @@
-//! One item of a batch whose output ffmpeg writes: reports its progress and how
-//! it ended, and leaves no half-written file.
+//! One item of a batch that ffmpeg writes. Leaves no half-written file.
 const std = @import("std");
 const proc = @import("../proc/run.zig");
 const batch = @import("../jobs/batch.zig");
@@ -38,7 +37,7 @@ pub const Encode = struct {
         sink.send(sink.ctx, .{ .status = .{ .index = index, .status = .completed, .bytes = if (e.target) |path| fs.size(io, path) else 0 } });
     }
 
-    /// The path to write to: `name`, or one like it that is not taken.
+    /// Gives `name`, or one like it that is not taken.
     pub fn reserve(e: *Encode, dir: []const u8, name: []const u8) Error![]const u8 {
         const path = try fs.reserve(e.a, e.io, dir, name);
         e.target = path;
@@ -54,6 +53,12 @@ pub const Encode = struct {
         const code = proc.exitCode(term);
         if (code == 0) return null;
         return try std.fmt.allocPrint(e.a, "FFmpeg conversion failed with exit code: {d}{s}{s}", .{ code, if (e.errors.items.len > 0) "\nErrors:\n" else "", e.errors.items });
+    }
+
+    /// A cut-off source gives a short output, and ffmpeg calls that a success.
+    pub fn cutShort(e: *const Encode) Error!?[]const u8 {
+        if (e.progress.written == 0) return "Nothing could be converted: the file may be damaged";
+        return tooShort(e.a, e.progress.written, e.progress.wanted() orelse return null);
     }
 
     pub fn deleteTarget(e: *const Encode) void {
@@ -75,3 +80,8 @@ pub const Encode = struct {
         }
     }
 };
+
+pub fn tooShort(a: std.mem.Allocator, got: f64, want: f64) error{OutOfMemory}!?[]const u8 {
+    if (got + 1 + want / 100 >= want) return null;
+    return try std.fmt.allocPrint(a, "Only {d:.0} of {d:.0} seconds could be converted: the file may be damaged", .{ got, want });
+}

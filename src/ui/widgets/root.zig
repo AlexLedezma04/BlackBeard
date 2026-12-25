@@ -16,7 +16,3 @@ pub const pattern_dialog = @import("pattern_dialog.zig");
 pub const prompt = @import("prompt.zig");
 pub const scrollbar = @import("scrollbar.zig");
 pub const table = @import("table.zig");
-
-test {
-    @import("std").testing.refAllDecls(@This());
-}

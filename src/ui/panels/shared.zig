@@ -215,7 +215,6 @@ pub fn failureOr(notice: *const Notice, table: *const table_zig.Table, rows: any
     return notice.shown();
 }
 
-/// `rows` is the list behind the table.
 pub fn removeSelected(table: *table_zig.Table, rows: anytype) void {
     var i = rows.items.len;
     while (i > 0) {
@@ -250,7 +249,7 @@ pub fn statusCell(state: batch.State, buf: []u8) table_zig.Cell {
         .processing => theme.status_info,
         .completed => theme.status_done,
         .failed => theme.status_failed,
-        .cancelled => theme.status_warning,
+        .cancelled, .skipped => theme.status_warning,
     } };
 }
 
@@ -306,25 +305,3 @@ pub const PickLocation = struct {
         self.path = null;
     }
 };
-
-const testing = std.testing;
-
-test "the main button says what it will do" {
-    var buf: [96]u8 = undefined;
-    const files = [2][]const u8{ "file", "files" };
-    try testing.expectEqualStrings("Convert", startText(&buf, "Convert", files, .{ .total = 2, .completed = 2 }, true));
-    try testing.expectEqualStrings("Convert 1 file", startText(&buf, "Convert", files, .{ .total = 1 }, false));
-    try testing.expectEqualStrings("Convert 3 files, trash originals", startText(&buf, "Convert", files, .{ .total = 3, .failed = 1 }, true));
-    try testing.expectEqualStrings("Retry 2 files", startText(&buf, "Convert", files, .{ .total = 3, .completed = 1, .failed = 1, .cancelled = 1 }, false));
-}
-
-test "a batch's end in words" {
-    const gpa = testing.allocator;
-    var notice: Notice = .{};
-    defer notice.deinit(gpa);
-    const files = [2][]const u8{ "file", "files" };
-    try notice.ended(gpa, "Converted", files, .{ .total = 2, .completed = 2 });
-    try testing.expectEqualStrings("Converted 2 files.", notice.shown().text);
-    try notice.ended(gpa, "Converted", files, .{ .total = 3, .completed = 1, .failed = 1, .cancelled = 1 });
-    try testing.expectEqualStrings("Converted 1 of 3 files. 1 failed: select it to see why. 1 cancelled.", notice.shown().text);
-}

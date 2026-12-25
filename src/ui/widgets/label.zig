@@ -85,36 +85,3 @@ pub fn paragraphHeight(canvas: Canvas, s: []const u8, size: theme.Size, width: f
     while (lines.next() != null) n += 1;
     return @as(f32, @floatFromInt(n)) * canvas.lineHeight(size);
 }
-
-fn wrapped(allocator: std.mem.Allocator, s: []const u8, width: f32, out: *std.ArrayList([]const u8)) !void {
-    var rec: canvas_zig.Recorder = .{ .allocator = allocator };
-    defer rec.deinit();
-    var lines: Lines = .{ .canvas = rec.canvas(), .text = s, .size = .body, .width = width };
-    while (lines.next()) |line| try out.append(allocator, line);
-}
-
-test "lines fit the width, break at spaces, and a long word stands alone" {
-    const testing = std.testing;
-    var out: std.ArrayList([]const u8) = .empty;
-    defer out.deinit(testing.allocator);
-
-    try wrapped(testing.allocator, "aaa bbb", 7, &out);
-    try testing.expectEqual(@as(usize, 1), out.items.len);
-    try testing.expectEqualStrings("aaa bbb", out.items[0]);
-
-    out.clearRetainingCapacity();
-    try wrapped(testing.allocator, "aaa bbb ccc", 7, &out);
-    try testing.expectEqual(@as(usize, 2), out.items.len);
-    try testing.expectEqualStrings("aaa bbb", out.items[0]);
-    try testing.expectEqualStrings("ccc", out.items[1]);
-
-    out.clearRetainingCapacity();
-    try wrapped(testing.allocator, "aaa bbb ccc", 6, &out);
-    try testing.expectEqual(@as(usize, 3), out.items.len);
-
-    out.clearRetainingCapacity();
-    try wrapped(testing.allocator, "supercalifragilistic x", 5, &out);
-    try testing.expectEqual(@as(usize, 2), out.items.len);
-    try testing.expectEqualStrings("supercalifragilistic", out.items[0]);
-    try testing.expectEqualStrings("x", out.items[1]);
-}

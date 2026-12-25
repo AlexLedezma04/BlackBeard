@@ -29,14 +29,6 @@ fn run(io: std.Io, args: []const [:0]const u8, out: *std.Io.Writer, err: *std.Io
     const cmd = if (std.mem.startsWith(u8, self_name, "sleep")) "sleep" else if (args.len > 1) args[1] else "";
     const rest = if (args.len > 2) args[2..] else args[0..0];
 
-    if (std.mem.eql(u8, cmd, "stderr")) {
-        var line: [1024]u8 = undefined;
-        @memset(line[0..1023], 'x');
-        line[1023] = '\n';
-        for (0..try number(usize, rest) / 1024) |_| try err.writeAll(&line);
-        try out.writeAll("done\n");
-        return 0;
-    }
     if (std.mem.eql(u8, cmd, "echo")) {
         for (rest) |arg| try out.print("{s}\n", .{arg});
         return 0;
@@ -47,26 +39,6 @@ fn run(io: std.Io, args: []const [:0]const u8, out: *std.Io.Writer, err: *std.Io
         try io.sleep(.fromSeconds(60), .awake);
         return 0;
     }
-    // Stands in for ffprobe asked for a codec.
-    if (std.mem.eql(u8, cmd, "-v")) {
-        try out.writeAll("pcm_s16le\n");
-        return 0;
-    }
-    if (std.mem.eql(u8, cmd, "-ss")) {
-        // Stands in for ffmpeg: fails when an argument holds FAILME.
-        for (rest) |arg| if (std.mem.indexOf(u8, arg, "FAILME") != null) {
-            try out.writeAll("first stdout line\nsecond stdout line\n");
-            try out.flush();
-            try err.writeAll("an stderr line\n");
-            return 3;
-        };
-        return 0;
-    }
     try err.writeAll("unknown command\n");
     return 2;
-}
-
-fn number(comptime T: type, rest: []const [:0]const u8) !T {
-    if (rest.len == 0) return error.MissingNumber;
-    return std.fmt.parseInt(T, rest[0], 10);
 }

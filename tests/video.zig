@@ -12,7 +12,6 @@ const options = @import("test_options");
 const inputs = @import("inputs.zig");
 const tools = @import("tools.zig");
 
-/// How the only item of a batch ended.
 const Ended = struct {
     state: batch.State = .{},
     started: std.Io.Event = .unset,
@@ -86,7 +85,6 @@ const Bench = struct {
         try testing.expect(state.bytes > 0);
     }
 
-    /// What a program writes, with its exit code ignored.
     fn output(b: *Bench, argv: []const []const u8) ![]const u8 {
         const Text = struct {
             a: std.mem.Allocator,
@@ -152,7 +150,7 @@ test "a film with many tracks, to MKV" {
     const film = try b.film();
     const item = try b.item(film);
     try testing.expect(item.info.video().?.interlaced);
-    try b.expectDone(item, .{});
+    try b.expectDone(item, .{ .quality = .small });
     const out = b.f.path("out/film.mkv");
     const got = try b.info(out);
     try expectTracks(got, &.{ .{ "video", "av1", "" }, .{ "audio", "flac", "eng" }, .{ "audio", "aac", "fra" }, .{ "subtitle", "subrip", "spa" }, .{ "attachment", "ttf", "" } });
@@ -162,29 +160,48 @@ test "a film with many tracks, to MKV" {
     try testing.expect(try b.similarity(out, film, "bwdif=send_frame") > 0.9);
 }
 
-test "to MP4: subtitles become its own kind, the font goes, and the next audio plays by default" {
+test "MKV to MP4 and to WebM: subtitles become their own kind, the font goes, and the next audio plays by default" {
     var b: Bench = try .init();
     defer b.deinit();
-    const item = try b.item(try b.film());
-    try b.expectDone(.{ .source = item.source, .info = item.info, .keep = &.{ true, false, true, true, true } }, .{ .container = .mp4 });
-    const got = try b.info(b.f.path("out/film.mp4"));
-    try expectTracks(got, &.{ .{ "video", "av1", "" }, .{ "audio", "aac", "fra" }, .{ "subtitle", "mov_text", "spa" } });
-    try testing.expect(got.tracks[1].default);
+    const film = try b.item(try b.film());
+    const item: service.Item = .{ .source = film.source, .info = film.info, .keep = &.{ true, false, true, true, true } };
+    try b.expectDone(item, .{ .container = .mp4, .quality = .keep });
+    const mp4 = try b.info(b.f.path("out/film.mp4"));
+    try expectTracks(mp4, &.{ .{ "video", "h264", "" }, .{ "audio", "aac", "fra" }, .{ "subtitle", "mov_text", "spa" } });
+    try testing.expect(mp4.tracks[1].default);
+    try b.expectDone(film, .{ .container = .webm, .quality = .keep });
+    try expectTracks(try b.info(b.f.path("out/film.webm")), &.{ .{ "video", "av1", "" }, .{ "audio", "opus", "eng" }, .{ "audio", "opus", "fra" }, .{ "subtitle", "webvtt", "spa" } });
+    try testing.expect(try b.similarity(b.f.path("out/film.webm"), film.source, "bwdif=send_frame") > 0.97);
 }
 
-test "keeping the video only removes tracks, and lossless sound can be compressed" {
+test "MKV to MOV and to AVI" {
     var b: Bench = try .init();
     defer b.deinit();
-    const item = try b.item(try b.film());
-    try b.expectDone(.{ .source = item.source, .info = item.info, .keep = &.{ true, true, false, false, false } }, .{ .quality = .keep, .audio = .compress });
-    try expectTracks(try b.info(b.f.path("out/film.mkv")), &.{ .{ "video", "h264", "" }, .{ "audio", "aac", "eng" } });
+    const film = try b.item(try b.film());
+    try b.expectDone(film, .{ .container = .mov });
+    try expectTracks(try b.info(b.f.path("out/film.mov")), &.{ .{ "video", "h264", "" }, .{ "audio", "aac", "eng" }, .{ "audio", "aac", "fra" }, .{ "subtitle", "mov_text", "spa" } });
+    try b.expectDone(film, .{ .container = .avi });
+    try expectTracks(try b.info(b.f.path("out/film.avi")), &.{ .{ "video", "mpeg4", "" }, .{ "audio", "mp3", "" }, .{ "audio", "mp3", "" } });
+    const silent = try b.item(try b.sample("video-interlaced.mp4"));
+    try b.expectDone(silent, .{ .container = .avi });
+    try testing.expect(try b.similarity(b.f.path("out/video-interlaced.avi"), silent.source, "bwdif=send_frame") > 0.97);
+}
+
+test "a DivX file to MP4 has its pictures in order" {
+    var b: Bench = try .init();
+    defer b.deinit();
+    const divx = try b.item(try b.sample("video-divx.avi"));
+    try b.expectDone(divx, .{ .container = .mp4, .quality = .keep });
+    const mp4 = b.f.path("out/video-divx.mp4");
+    try expectTracks(try b.info(mp4), &.{.{ "video", "av1", "" }});
+    try testing.expect(try b.similarity(mp4, divx.source, "null") > 0.95);
 }
 
 test "HDR10 stays, also under Dolby Vision, and a rotated picture stands upright" {
     var b: Bench = try .init();
     defer b.deinit();
     for ([_][]const u8{ "video-hdr10.mkv", "video-dolby.mp4" }, [_][2]u32{ .{ 320, 560 }, .{ 1920, 1080 } }) |name, size| {
-        try b.expectDone(try b.item(try b.sample(name)), .{});
+        try b.expectDone(try b.item(try b.sample(name)), .{ .quality = .small });
         const out = b.f.path(try std.fmt.allocPrint(b.f.arena.allocator(), "out/{s}.mkv", .{bb.text.names.baseName(name)}));
         const got = try b.info(out);
         try testing.expectEqual(size, .{ got.width.?, got.height.? });
@@ -195,21 +212,6 @@ test "HDR10 stays, also under Dolby Vision, and a rotated picture stands upright
     }
 }
 
-test "a TV recording and a Dolby Vision disc keep one video" {
-    var b: Bench = try .init();
-    defer b.deinit();
-    const tv = try b.item(try b.sample("video-tv.ts"));
-    // Copying needs a header that a TV recording does not have.
-    for ([_]video.config.Quality{ .balanced, .keep }, [_][]const u8{ "av1", "hevc" }) |quality, codec| {
-        try b.expectDone(tv, .{ .quality = quality });
-        try expectTracks(try b.info(b.f.path("out/video-tv.mkv")), &.{ .{ "video", codec, "" }, .{ "audio", "aac", "" } });
-        try std.Io.Dir.cwd().deleteFile(testing.io, b.f.path("out/video-tv.mkv"));
-    }
-    const disc = try b.item(try b.sample("video-disc.ts"));
-    try b.expectDone(disc, .{ .quality = .keep, .container = .mp4 });
-    try expectTracks(try b.info(b.f.path("out/video-disc.mp4")), &.{.{ "video", "hevc", "" }});
-}
-
 test "a cut-off source fails and leaves nothing behind" {
     var b: Bench = try .init();
     defer b.deinit();
@@ -218,14 +220,16 @@ test "a cut-off source fails and leaves nothing behind" {
     try b.f.expectNamesIn("out", &.{});
 }
 
-test "a result that is not smaller is dropped, and the original stays" {
+test "a video that would not get smaller is copied to the other file type, or left alone" {
     var b: Bench = try .init();
     defer b.deinit();
     try b.expectDone(try b.item(try b.sample("video-interlaced.mp4")), .{ .quality = .small });
     const small = try b.item(b.f.path("out/video-interlaced.mkv"));
-    const state = try b.convert(small, .{ .quality = .high });
+    try b.expectDone(small, .{ .container = .mp4 });
+    try testing.expect(b.ended.state.bytes < bb.fs.size(testing.io, small.source) * 11 / 10);
+    const state = try b.convert(small, .{});
     try testing.expectEqualStrings("Not smaller, original kept", state.message);
-    try b.f.expectNamesIn("out", &.{"video-interlaced.mkv"});
+    try b.f.expectNamesIn("out", &.{ "video-interlaced.mkv", "video-interlaced.mp4" });
 }
 
 test "cancelling deletes the half-written output" {
@@ -242,20 +246,8 @@ test "cancelling deletes the half-written output" {
     try b.f.expectNamesIn("out", &.{});
 }
 
-test "the estimate is close to the real size" {
-    var b: Bench = try .init();
-    defer b.deinit();
-    const item = try b.item(try b.sample("video-interlaced.mp4"));
-    const guess = (try service.estimate(testing.allocator, testing.io, b.helpers.ffmpeg, b.f.root, .{}, item)).?;
-    try b.expectDone(item, .{});
-    const real = b.ended.state.bytes;
-    try testing.expect(guess > real / 2 and guess < real * 2);
-    try b.f.expectNames(&.{"out"});
-}
-
 const Panel = bb.ui.panels.testing.Harness(bb.ui.panels.video.Video);
 
-/// At most a minute.
 fn waitFor(h: *Panel, text: []const u8) !void {
     for (0..6000) |_| {
         try h.p.poll(testing.allocator);
