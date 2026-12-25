@@ -111,9 +111,7 @@ cmake -S "$work/svtav1" -B "$work/svtav1/out" -G Ninja \
   >"$work/svtav1.log" 2>&1 && ninja -j"$jobs" -C "$work/svtav1/out" install >>"$work/svtav1.log" 2>&1 \
   || { tail -n 40 "$work/svtav1.log" >&2; exit 1; }
 
-# The AV1 decoder.
-unpack dav1d
-cat >"$work/dav1d.ini" <<INI
+cat >"$work/cross.ini" <<INI
 [binaries]
 c = '$cc'
 ar = 'bb-ar'
@@ -125,14 +123,24 @@ cpu_family = '$arch'
 cpu = '$arch'
 endian = 'little'
 INI
-(
-  # Meson leaves files where it runs.
-  cd "$work/dav1d"
-  meson setup out --cross-file "$work/dav1d.ini" \
-    --prefix "$deps" --libdir lib --buildtype release --default-library static \
-    -Denable_tools=false -Denable_tests=false >"$work/dav1d.log" 2>&1 \
-    && ninja -j"$jobs" -C out install >>"$work/dav1d.log" 2>&1
-) || { tail -n 40 "$work/dav1d.log" >&2; exit 1; }
+# meson_lib NAME OPTIONS...
+meson_lib() {
+  local name=$1
+  shift
+  unpack "$name"
+  (
+    # Meson leaves files where it runs.
+    cd "$work/$name"
+    meson setup out --cross-file "$work/cross.ini" \
+      --prefix "$deps" --libdir lib --buildtype release --default-library static \
+      "$@" >"$work/$name.log" 2>&1 \
+      && ninja -j"$jobs" -C out install >>"$work/$name.log" 2>&1
+  ) || { tail -n 40 "$work/$name.log" >&2; exit 1; }
+}
+# The AV1 decoder, and the sound of WebM.
+meson_lib dav1d -Denable_tools=false -Denable_tests=false
+# Opus cannot tell what the CPU can do on Windows on ARM.
+meson_lib opus -Drtcd=disabled -Dtests=disabled -Ddocs=disabled -Dextra-programs=disabled
 
 unpack ffmpeg
 enables=()
@@ -155,7 +163,7 @@ done < "$here/components.txt"
     --disable-autodetect --disable-everything --disable-doc --disable-network \
     --disable-debug --disable-ffplay --disable-avdevice \
     --enable-ffmpeg --enable-ffprobe \
-    --enable-zlib --enable-libmp3lame --enable-libsvtav1 --enable-libdav1d \
+    --enable-zlib --enable-libmp3lame --enable-libsvtav1 --enable-libdav1d --enable-libopus \
     "${enables[@]}" >"$work/configure.log" 2>&1 || { tail -n 30 ffbuild/config.log >&2; exit 1; }
   make -j"$jobs" >"$work/make.log" 2>&1 || { tail -n 40 "$work/make.log" >&2; exit 1; }
 )
@@ -172,6 +180,7 @@ cp "$work/zlib/LICENSE" "$out/licenses/zlib-LICENSE"
 cp "$work/svtav1/LICENSE.md" "$out/licenses/svtav1-LICENSE.md"
 cp "$work/svtav1/PATENTS.md" "$out/licenses/svtav1-PATENTS.md"
 cp "$work/dav1d/COPYING" "$out/licenses/dav1d-COPYING"
+cp "$work/opus/COPYING" "$out/licenses/opus-COPYING"
 # The LGPL asks for the recipe.
 cp "$here/sources.txt" "$here/components.txt" "$here/build.sh" "$out/licenses/"
 ls -l "$out/bin"

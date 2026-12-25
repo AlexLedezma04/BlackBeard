@@ -60,6 +60,16 @@ decoder dnxhd
 decoder dvvideo
 decoder ffv1
 decoder rawvideo
+# Old AVI, MOV, Flash and RealMedia files.
+decoder huffyuv
+decoder cinepak
+decoder indeo5
+decoder svq3
+decoder vp6
+decoder vp6a
+decoder vp6f
+decoder rv30
+decoder rv40
 # Its sound
 decoder ac3
 decoder eac3
@@ -75,6 +85,10 @@ decoder pcm_mulaw
 decoder pcm_alaw
 decoder adpcm_ms
 decoder adpcm_ima_wav
+decoder adpcm_ima_qt
+decoder adpcm_swf
+decoder qdm2
+decoder cook
 # Its text subtitles; picture ones are only copied.
 decoder subrip
 decoder ass
@@ -93,8 +107,11 @@ encoder pcm_s24le
 encoder pcm_s32le
 encoder png
 encoder libsvtav1
+encoder mpeg4
 encoder movtext
 encoder subrip
+encoder webvtt
+encoder libopus
 
 demuxer flac
 demuxer wav
@@ -118,6 +135,9 @@ demuxer mpegtsraw
 demuxer mpegvideo
 demuxer asf
 demuxer flv
+demuxer rm
+demuxer dv
+demuxer mxf
 demuxer m4v
 demuxer h264
 demuxer hevc
@@ -138,6 +158,9 @@ muxer mp3
 muxer wv
 muxer aiff
 muxer matroska
+muxer webm
+muxer mov
+muxer avi
 muxer null
 
 parser flac
@@ -157,6 +180,8 @@ parser mpegvideo
 parser mpeg4video
 parser h263
 parser vc1
+parser rv34
+parser cook
 parser ac3
 parser dca
 parser aac_latm

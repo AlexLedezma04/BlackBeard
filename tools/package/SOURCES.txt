@@ -1,7 +1,8 @@
 BlackBeard runs these separate helper programs:
 
   ffmpeg, ffprobe  LGPL-2.1, with LAME (LGPL-2.0), zlib,
-                   SVT-AV1 (BSD-3-Clause-Clear) and dav1d (BSD-2-Clause)
+                   SVT-AV1 (BSD-3-Clause-Clear), dav1d (BSD-2-Clause) and
+                   Opus (BSD-3-Clause)
   sacd_extract     GPL-2.0, from sacd-ripper with one fix of ours, with GNU
                    libiconv (LGPL-2.0)
 
