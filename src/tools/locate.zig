@@ -37,12 +37,13 @@ pub const Helpers = struct {
         return helpers;
     }
 
-    pub fn findForProcess(gpa: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map) !Helpers {
+    /// `unpacked` is the folder of the portable app's helpers.
+    pub fn findForProcess(gpa: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, unpacked: ?[]const u8) !Helpers {
         const exe_dir = try std.process.executableDirPathAlloc(io, gpa);
         defer gpa.free(exe_dir);
 
         return find(gpa, io, .{
-            .exe_dir = exe_dir,
+            .exe_dir = unpacked orelse exe_dir,
             .tools_dir = nonEmpty(environ.get("BLACKBEARD_TOOLS_DIR")),
             .path = if (builtin.mode == .debug) nonEmpty(environ.get("PATH")) else null,
         });
