@@ -1,11 +1,9 @@
 //! The output format controls of every panel that converts.
 const std = @import("std");
-const theme = @import("../theme.zig");
 const canvas_zig = @import("../canvas.zig");
 const Rect = canvas_zig.Rect;
 const Ui = @import("../context.zig").Ui;
 const common = @import("../widgets/common.zig");
-const label = @import("../widgets/label.zig");
 const checkbox = @import("../widgets/checkbox.zig");
 const combo = @import("../widgets/combo.zig");
 const shared = @import("shared.zig");
@@ -63,7 +61,7 @@ pub const FormatSettings = struct {
         const c = ui.canvas;
         const ctl_h = common.controlHeight(c);
         const box_y = y.* + c.lineHeight(.label) + 8;
-        var changed = control(ui, &self.format, "Convert to", .{ .x = x, .y = box_y, .w = @min(w, format_w), .h = ctl_h }, &format_labels, enabled);
+        var changed = shared.choice(ui, &self.format, "Convert to", .{ .x = x, .y = box_y, .w = @min(w, format_w), .h = ctl_h }, &format_labels, enabled);
         const cs = checkbox.size(c, advanced_text);
         _ = checkbox.checkbox(ui, Ui.id(&self.advanced), .{ .x = x + format_w + gap, .y = box_y + (ctl_h - cs[1]) / 2, .w = cs[0], .h = cs[1] }, &self.advanced, advanced_text);
         y.* = box_y + ctl_h;
@@ -72,12 +70,12 @@ pub const FormatSettings = struct {
             var r: Rect = .{ .x = x, .y = y.*, .w = @max(0, (w - 2 * gap) / 3), .h = ctl_h };
             // A lossy format has one rate and no bit depth.
             if (!config.isLossySetting(self.selectedFormat())) {
-                changed = control(ui, &self.rate, "Sample rate", r, &rate_labels, enabled) or changed;
+                changed = shared.choice(ui, &self.rate, "Sample rate", r, &rate_labels, enabled) or changed;
                 r.x += r.w + gap;
-                changed = control(ui, &self.depth, "Bit depth", r, &depth_labels, enabled) or changed;
+                changed = shared.choice(ui, &self.depth, "Bit depth", r, &depth_labels, enabled) or changed;
                 r.x += r.w + gap;
             }
-            if (self.has_channels) changed = control(ui, &self.channels, "Channels", r, &channel_labels, enabled) or changed;
+            if (self.has_channels) changed = shared.choice(ui, &self.channels, "Channels", r, &channel_labels, enabled) or changed;
             y.* += ctl_h;
         }
         return if (changed) self.selected() else null;
@@ -96,15 +94,6 @@ pub const FormatSettings = struct {
         );
     }
 };
-
-/// A list with its name above `r`.
-fn control(ui: *Ui, state: *combo.Combo, name: []const u8, r: Rect, items: []const []const u8, enabled: bool) bool {
-    const h = ui.canvas.lineHeight(.label);
-    label.label(ui, .{ .x = r.x, .y = r.y - h - 8, .w = r.w, .h = h }, name, .label, theme.text_primary);
-    if (enabled) return combo.combo(ui, state, r, items);
-    shared.shownField(ui, r, "", items[state.selected]);
-    return false;
-}
 
 fn numberLabels(comptime numbers: []const ?u32, comptime unit: []const u8) [numbers.len][]const u8 {
     comptime {

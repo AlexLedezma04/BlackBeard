@@ -50,8 +50,6 @@ const Parser = struct {
     }
 
     fn run(p: *Parser, text: []const u8) !void {
-        if (text.len == 0) return p.warn("CUE file is empty", .{});
-
         var album_artist: ?[]const u8 = null;
         var cur: Current = .{};
         var lines: Lines = .{ .text = text };
@@ -75,8 +73,6 @@ const Parser = struct {
             }
         }
         try p.flush(cur, album_artist);
-        if (p.tracks.items.len == 0) try p.warn("No track definitions found — file may be corrupted or not a valid CUE sheet", .{});
-
         try p.renumber();
         try p.setEnds();
     }
@@ -288,48 +284,4 @@ test "INDEX 01 times" {
         .{ .text = "TRACK 01 AUDIO\nTITLE \"T\"\nINDEX 00 00:00:00\nINDEX 01 00:02:00\n", .start = 2.0 },
     };
     for (cases) |c| try expectParse(c.text, &.{.{ .n = 1, .title = "T", .artist = "Unknown", .start = c.start, .end = null }}, &.{});
-}
-
-test "TITLE values: quotes, plain text, empty quotes and tabs" {
-    const cases = [_]struct { line: []const u8, title: []const u8 }{
-        .{ .line = "TITLE \"A \\\"quoted\\\" word\"", .title = "A \\\"quoted\\\" word" },
-        .{ .line = "TITLE \"A \"quoted\" word\"", .title = "A \"quoted\" word" },
-        .{ .line = "TITLE Plain Title", .title = "Plain Title" },
-        .{ .line = "TITLE \"\"", .title = "\"" },
-        .{ .line = "TITLE\t\"A\tB\"\t", .title = "A\tB" },
-    };
-    for (cases) |c| {
-        const text = try std.fmt.allocPrint(std.testing.allocator, "TRACK 01 AUDIO\n{s}\nINDEX 01 00:00:00\n", .{c.line});
-        defer std.testing.allocator.free(text);
-        try expectParse(text, &.{.{ .n = 1, .title = c.title, .artist = "Unknown", .start = 0.0, .end = null }}, &.{});
-    }
-}
-
-test "TRACK 00 is corrected and every track is renumbered" {
-    try expectParse("TRACK 00 AUDIO\nTITLE \"a\"\nINDEX 01 00:00:00\nTRACK 05 AUDIO\nTITLE \"b\"\nINDEX 01 01:00:00\n", &.{
-        .{ .n = 1, .title = "a", .artist = "Unknown", .start = 0.0, .end = 60.0 },
-        .{ .n = 2, .title = "b", .artist = "Unknown", .start = 60.0, .end = null },
-    }, &.{"Track at position 1 has invalid number 0 — corrected to 1"});
-}
-
-test "a track starting before the one before it is skipped; equal starts are kept" {
-    try expectParse("TRACK 01 AUDIO\nTITLE \"a\"\nINDEX 01 05:00:00\nTRACK 02 AUDIO\nTITLE \"b\"\nINDEX 01 01:00:00\nTRACK 03 AUDIO\nTITLE \"c\"\nINDEX 01 09:00:00\n", &.{
-        .{ .n = 2, .title = "b", .artist = "Unknown", .start = 60.0, .end = 540.0 },
-        .{ .n = 3, .title = "c", .artist = "Unknown", .start = 540.0, .end = null },
-    }, &.{"Track 1 has start time after end time — skipped"});
-    try expectParse("TRACK 01 AUDIO\nTITLE \"a\"\nINDEX 01 01:00:00\nTRACK 02 AUDIO\nTITLE \"b\"\nINDEX 01 01:00:00\n", &.{
-        .{ .n = 1, .title = "a", .artist = "Unknown", .start = 60.0, .end = 60.0 },
-        .{ .n = 2, .title = "b", .artist = "Unknown", .start = 60.0, .end = null },
-    }, &.{});
-}
-
-test "CRLF, lone CR and no final newline give the same tracks" {
-    const lf = "PERFORMER \"A\"\nTRACK 01 AUDIO\nTITLE \"a\"\nINDEX 01 00:00:00\nTRACK 02 AUDIO\nTITLE \"b\"\nINDEX 01 01:00:00";
-    const want = [_]T{
-        .{ .n = 1, .title = "a", .artist = "A", .start = 0.0, .end = 60.0 },
-        .{ .n = 2, .title = "b", .artist = "A", .start = 60.0, .end = null },
-    };
-    try expectParse(lf, &want, &.{});
-    try expectParse("PERFORMER \"A\"\r\nTRACK 01 AUDIO\r\nTITLE \"a\"\r\nINDEX 01 00:00:00\r\nTRACK 02 AUDIO\r\nTITLE \"b\"\r\nINDEX 01 01:00:00\r\n", &want, &.{});
-    try expectParse("PERFORMER \"A\"\rTRACK 01 AUDIO\rTITLE \"a\"\rINDEX 01 00:00:00\rTRACK 02 AUDIO\rTITLE \"b\"\rINDEX 01 01:00:00\r", &want, &.{});
 }

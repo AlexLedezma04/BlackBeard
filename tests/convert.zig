@@ -107,7 +107,7 @@ fn convertInputs(root: []const u8, tools: service.Tools, paths: []const []const 
         for (convert.config.output_formats) |target| {
             const config = settingsFor(target, info);
             // Under its own name a file may be converted to what it already is.
-            const output_name = try std.mem.concat(a, u8, &.{ "new ", try convert.naming.defaultName(a, name, target) });
+            const output_name = try std.mem.concat(a, u8, &.{ "new ", try bb.text.naming.defaultName(a, name, target.extension()) });
             const item: service.Item = .{ .source = path, .format = format, .info = info, .output_name = output_name };
             if (try convert.validate.task(a, testing.io, .{ .path = path, .format = format, .info = info, .config = config, .renamed = true })) |_| continue;
             const out = try std.fmt.allocPrint(a, "{s}/out{d}{s}", .{ root, n, @tagName(target) });
@@ -120,7 +120,7 @@ fn convertInputs(root: []const u8, tools: service.Tools, paths: []const []const 
                 problems += 1;
                 continue;
             }
-            const written = try std.fs.path.join(a, &.{ out, try convert.naming.outputFileName(a, item.output_name, name, target) });
+            const written = try std.fs.path.join(a, &.{ out, try bb.text.naming.outputFileName(a, item.output_name, name, target.extension()) });
             const got = (try probe.analyze(a, testing.io, tools.ffprobe, written)).info;
             const want_codec = try expectedCodec(a, config);
             const want_bits = if (convert.config.isLossySetting(target)) null else config.bit_depth;
@@ -137,31 +137,33 @@ fn convertInputs(root: []const u8, tools: service.Tools, paths: []const []const 
     try testing.expectEqual(@as(usize, 0), problems);
 }
 
-test "a file that fails does not stop the batch" {
+test "bad files say why, leave nothing behind, and do not stop the batch" {
     var f: Fixture = try .init(&.{});
     defer f.deinit();
     var helpers: inputs.Helpers = try .find(&f);
     defer helpers.deinit();
-    const tone = try wav.silence(testing.allocator, 44100);
+    const tone = try wav.silence(testing.allocator, 10 * 44100);
     defer testing.allocator.free(tone);
-    try f.tmp.dir.writeFile(testing.io, .{ .sub_path = "tone.wav", .data = tone });
-    try f.tmp.dir.writeFile(testing.io, .{ .sub_path = "empty.wav", .data = "" });
+    for ([_][2][]const u8{ .{ "tone.wav", tone }, .{ "empty.wav", "" }, .{ "fake.flac", "not audio" } }) |file|
+        try f.tmp.dir.writeFile(testing.io, .{ .sub_path = file[0], .data = file[1] });
+    try @import("tools.zig").runOk(&.{ helpers.ffmpeg, "-v", "error", "-i", f.path("tone.wav"), f.path("whole.mp3") });
+    const mp3 = try f.read("whole.mp3");
+    try f.tmp.dir.writeFile(testing.io, .{ .sub_path = "cut.mp3", .data = mp3[0 .. mp3.len / 2] });
     try f.tmp.dir.createDirPath(testing.io, "out");
     const items = [_]service.Item{
-        .{ .source = f.path("empty.wav"), .format = .wav, .info = null, .output_name = "empty.flac" },
-        .{ .source = f.path("tone.wav"), .format = .wav, .info = null, .output_name = "tone.flac" },
+        .{ .source = f.path("empty.wav"), .format = .wav, .info = null, .output_name = "" },
+        .{ .source = f.path("fake.flac"), .format = .flac, .info = null, .output_name = "" },
+        .{ .source = f.path("cut.mp3"), .format = .mp3, .info = null, .output_name = "" },
+        .{ .source = f.path("tone.wav"), .format = .wav, .info = null, .output_name = "" },
     };
     var rec: Recorder = .{};
     defer rec.deinit();
-    const config: convert.config.Config = .{ .format = .flac, .sample_rate = 44100, .bit_depth = 16, .channels = 2 };
+    const config: convert.config.Config = .{ .format = .aac, .bitrate = 128 };
     try testing.expectEqual(null, try service.convert(testing.allocator, testing.io, .{ .ffmpeg = helpers.ffmpeg, .ffprobe = helpers.ffprobe }, f.path("out"), config, &items, rec.sink()));
-    try testing.expectEqualSlices(service.Status, &.{ .failed, .completed }, rec.statuses[0..2]);
-    try testing.expectEqualStrings(try std.fmt.allocPrint(f.arena.allocator(), "Source file is empty: {s}", .{f.path("empty.wav")}), rec.messages[0]);
-    try f.expectNamesIn("out", &.{"tone.flac"});
-
-    const why = (try service.convert(testing.allocator, testing.io, .{ .ffmpeg = helpers.ffmpeg, .ffprobe = helpers.ffprobe }, f.path("nowhere"), config, &items, rec.sink())).?;
-    defer testing.allocator.free(why);
-    try testing.expect(std.mem.startsWith(u8, why, "Output directory does not exist: "));
+    try testing.expectEqualSlices(service.Status, &.{ .failed, .failed, .failed, .completed }, rec.statuses[0..4]);
+    for ([_][]const u8{ "Source file is empty: ", "There is no audio in this file", "Only 5 of 10 seconds" }, rec.messages[0..3]) |want, got|
+        try testing.expectStringStartsWith(got, want);
+    try f.expectNamesIn("out", &.{"tone.aac"});
 }
 
 test "cancelling kills ffmpeg, deletes its half-written output and starts no more" {
@@ -192,4 +194,26 @@ test "cancelling kills ffmpeg, deletes its half-written output and starts no mor
     try testing.expectError(error.Canceled, ended);
     for (rec.statuses[0..2]) |status| try testing.expect(status == .processing or status == .pending);
     try f.expectNamesIn("out", &.{});
+}
+
+test "lossless files hold exactly the samples they came from" {
+    var f: Fixture = try .init(&.{});
+    defer f.deinit();
+    var helpers: inputs.Helpers = try .find(&f);
+    defer helpers.deinit();
+    try inputs.make(&f, helpers.ffmpeg);
+    for ([_][3][]const u8{
+        .{ "hires.wav", "hires.flac", "pcm_s24le" },
+        .{ "hires.wav", "hires-alac.m4a", "pcm_s24le" },
+        .{ "tone.wav", "tone.wv", "pcm_s16le" },
+        .{ "surround71.wav", "surround71.flac", "pcm_s16le" },
+    }) |c| {
+        var wavs: [2][]const u8 = undefined;
+        for (c[0..2], &wavs, [_][]const u8{ "want.wav", "got.wav" }) |from, *bytes, to| {
+            try @import("tools.zig").runOk(&.{ helpers.ffmpeg, "-v", "error", "-y", "-i", f.path(from), "-c:a", c[2], "-bitexact", f.path(to) });
+            bytes.* = try std.Io.Dir.cwd().readFileAlloc(testing.io, f.path(to), f.arena.allocator(), .unlimited);
+        }
+        try testing.expect(wavs[0].len > 100_000);
+        try testing.expect(std.mem.eql(u8, wavs[0], wavs[1]));
+    }
 }

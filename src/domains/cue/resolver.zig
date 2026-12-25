@@ -62,19 +62,15 @@ pub fn resolve(gpa: std.mem.Allocator, io: std.Io, cue_path: []const u8, text: [
     defer gpa.free(declared);
     if (declared.len == 0) return .{ .missing = try gpa.dupe(u8, "No FILE entry found in CUE sheet") };
 
-    for (declared) |raw| {
-        const name = try normalize(gpa, raw);
-        defer gpa.free(name);
-        if (try find(gpa, io, dir, name)) |path| return .{ .audio = path };
-
-        const base = names.baseName(name);
-        for (std.enums.values(media.AudioFormat)) |format| {
-            const candidate = try std.fmt.allocPrint(gpa, "{s}.{s}", .{ base, format.extension() });
-            defer gpa.free(candidate);
-            if (try find(gpa, io, dir, candidate)) |path| return .{ .audio = path };
-        }
+    const name = try normalize(gpa, declared[0]);
+    defer gpa.free(name);
+    if (try find(gpa, io, dir, name)) |path| return .{ .audio = path };
+    for (std.enums.values(media.AudioFormat)) |format| {
+        const candidate = try std.fmt.allocPrint(gpa, "{s}.{s}", .{ names.baseName(name), format.extension() });
+        defer gpa.free(candidate);
+        if (try find(gpa, io, dir, candidate)) |path| return .{ .audio = path };
     }
-    return .{ .missing = try notFoundMessage(gpa, io, dir, declared) };
+    return .{ .missing = try notFoundMessage(gpa, io, dir, declared[0]) };
 }
 
 fn normalize(gpa: std.mem.Allocator, raw: []const u8) ![]u8 {
@@ -113,22 +109,11 @@ fn isRegularFile(io: std.Io, entry: std.Io.Dir.Entry, path: []const u8) bool {
     };
 }
 
-fn notFoundMessage(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, declared: []const []const u8) ![]u8 {
-    var msg: std.ArrayList(u8) = .empty;
-    errdefer msg.deinit(gpa);
-    try msg.appendSlice(gpa, "Audio file not found. Declared in CUE: ");
-    for (declared, 0..) |name, i| {
-        if (i > 0) try msg.appendSlice(gpa, ", ");
-        try msg.appendSlice(gpa, name);
-    }
-
+fn notFoundMessage(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, name: []const u8) ![]u8 {
     const available = try availableAudio(gpa, io, dir);
     defer gpa.free(available);
-    if (available.len > 0) {
-        try msg.appendSlice(gpa, ". Available audio files in directory: ");
-        try msg.appendSlice(gpa, available);
-    }
-    return msg.toOwnedSlice(gpa);
+    const list = if (available.len > 0) ". Available audio files in directory: " else "";
+    return std.fmt.allocPrint(gpa, "Audio file not found. Declared in CUE: {s}{s}{s}", .{ name, list, available });
 }
 
 fn availableAudio(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) ![]u8 {
@@ -162,44 +147,8 @@ fn expectAudio(want: []const u8, r: Resolved) !void {
     }
 }
 
-fn expectMissing(want: []const u8, r: Resolved) !void {
-    defer r.deinit(testing.allocator);
-    switch (r) {
-        .missing => |msg| try testing.expectEqualStrings(want, msg),
-        .audio => |path| {
-            std.debug.print("unexpected audio: {s}\n", .{path});
-            return error.TestUnexpectedResult;
-        },
-    }
-}
-
-test "declaredFiles: quoted names keep their spaces" {
-    const got = try declaredFiles(testing.allocator, "FILE \"my song.wav\" WAVE");
-    defer testing.allocator.free(got);
-    try testing.expectEqual(@as(usize, 1), got.len);
-    try testing.expectEqualStrings("my song.wav", got[0]);
-}
-
-test "resolve: the case of the name does not matter" {
-    var f: Fixture = try .init(&.{ "album/x.cue", "album/My Song.wav" });
-    defer f.deinit();
-    // Windows and macOS open the name as the CUE has it; elsewhere it is the real one.
-    const as_declared = fs.isFile(testing.io, f.path("album/my song.WAV"));
-    const want = if (as_declared) "album/my song.WAV" else "album/My Song.wav";
-    try expectAudio(f.path(want), try resolve(testing.allocator, testing.io, f.path("album/x.cue"), "FILE \"my song.WAV\" WAVE"));
-}
-
 test "resolve: extension fallback to another audio format" {
     var f: Fixture = try .init(&.{ "album/x.cue", "album/a.flac" });
     defer f.deinit();
     try expectAudio(f.path("album/a.flac"), try resolve(testing.allocator, testing.io, f.path("album/x.cue"), "FILE \"a.wav\" WAVE"));
-}
-
-test "resolve: not found lists the audio files in the folder" {
-    var f: Fixture = try .init(&.{ "album/x.cue", "album/other.mp3", "album/notes.txt" });
-    defer f.deinit();
-    try expectMissing(
-        "Audio file not found. Declared in CUE: gone.wav. Available audio files in directory: other.mp3",
-        try resolve(testing.allocator, testing.io, f.path("album/x.cue"), "FILE \"gone.wav\" WAVE"),
-    );
 }

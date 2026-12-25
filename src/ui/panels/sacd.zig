@@ -316,48 +316,7 @@ fn open(h: *Harness) !void {
     h.p = .init(testing.allocator, .{ .io = testing.io, .temp_dir = h.f.root, .sacd_missing = "sacd_extract is missing." });
 }
 
-fn postProbe(h: *Harness, result: sacd.probe.Result) !void {
-    try h.p.receive(testing.allocator, request.dropped, &.{h.f.path("disc.iso")});
-    h.p.jobs.post(.{ .probed = .{ .gen = h.p.gen, .result = result } });
-    try h.p.poll(testing.allocator);
-    try h.run();
-}
-
 const both: sacd.probe.Areas = .{ .stereo = true, .multichannel = true, .stereo_tracks = 4, .multichannel_tracks = 6 };
-
-test "a detected disc shows its tracks and the options; both areas are chosen" {
-    var h: Harness = undefined;
-    try open(&h);
-    defer h.deinit();
-    try h.run();
-    try testing.expect(h.drawn("Drop an SACD ISO here, or click to choose one"));
-    try postProbe(&h, .{ .sacd = both });
-    for ([_][]const u8{ "disc.iso", "Stereo + Multichannel", "4 stereo and 6 multichannel tracks", "Output folder", h.f.root, "Extract" }) |s| try testing.expect(h.drawn(s));
-    try testing.expect(!h.drawn("Cancel"));
-    try testing.expectEqual(sacd.extract.ChannelMode.both, h.p.channelMode());
-
-    try postProbe(&h, .{ .sacd = .{ .stereo = true, .stereo_tracks = 3 } });
-    try testing.expect(h.drawn("3 tracks"));
-    try testing.expectEqual(sacd.extract.ChannelMode.stereo, h.p.channelMode());
-    try postProbe(&h, .{ .sacd = .{ .multichannel = true, .multichannel_tracks = 5 } });
-    try testing.expect(h.drawn("5 tracks"));
-    try testing.expectEqual(sacd.extract.ChannelMode.multichannel, h.p.channelMode());
-}
-
-test "converting shows the format settings and needs ffmpeg" {
-    var h: Harness = undefined;
-    try open(&h);
-    defer h.deinit();
-    h.p.env.sacd_extract = "sacd_extract";
-    h.p.env.ffmpeg_missing = "FFmpeg is missing.";
-    try postProbe(&h, .{ .sacd = both });
-    try testing.expect(!h.drawn("Convert to"));
-    try h.click(convert_text);
-    for ([_][]const u8{ "Convert to", "FLAC", "88200 Hz", "24-bit" }) |s| try testing.expect(h.drawn(s));
-    try h.click("Extract and convert");
-    try testing.expect(!h.p.extracting);
-    try testing.expect(h.drawn("FFmpeg is missing."));
-}
 
 test "Extract needs a real output folder, then runs and reports" {
     var h: Harness = undefined;

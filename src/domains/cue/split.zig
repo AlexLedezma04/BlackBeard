@@ -1,196 +1,95 @@
 //! Cuts every track into its own file, a few at a time. After the first failure
 //! no further track starts. Runs on a worker thread.
 const std = @import("std");
-const builtin = @import("builtin");
-const strings = @import("../../text/strings.zig");
-const names = @import("../../text/names.zig");
-const proc = @import("../../proc/run.zig");
 const batch = @import("../../jobs/batch.zig");
 const fs = @import("../../fs/root.zig");
 const parallel = @import("../../jobs/parallel.zig");
-const AudioFormat = @import("../../media/formats.zig").AudioFormat;
+const probe = @import("../../media/probe.zig");
+const encode = @import("../../media/encode.zig");
+const Encode = encode.Encode;
 const Track = @import("parser.zig").Track;
 const patterns = @import("patterns.zig");
 const split_args = @import("split_args.zig");
+const check = @import("check.zig");
+
+pub const Error = encode.Error;
+pub const Tools = @import("../../tools/locate.zig").Ffmpeg;
+/// The CUE file says it all.
+pub const Config = void;
 
 pub const Item = struct {
     track: Track,
     output_name: []const u8,
     source: []const u8,
-    /// Its file is already there, so it is left alone.
+    /// Its file is already there, or it cannot be cut.
     done: bool = false,
 };
 
-pub const Status = batch.Status;
-pub const Event = batch.Event;
-pub const Sink = batch.Sink;
-
-/// Free with `deinit`.
-pub const Outcome = union(enum) {
-    done,
-    failed: []u8,
-
-    pub fn deinit(self: Outcome, gpa: std.mem.Allocator) void {
-        if (self == .failed) gpa.free(self.failed);
-    }
-};
-
-pub const Tools = @import("../../tools/locate.zig").Ffmpeg;
-
-/// What goes wrong with the files is the `failed` outcome, not an error.
-pub fn split(gpa: std.mem.Allocator, io: std.Io, tools: Tools, out_dir: []const u8, items: []const Item, sink: Sink) !Outcome {
-    if (items.len == 0) return failed(gpa, "No tracks to split", .{});
-    if (try checkOutputDir(gpa, io, out_dir)) |why| return .{ .failed = why };
+/// Returns why the batch could not start, in `gpa`.
+pub fn convert(gpa: std.mem.Allocator, io: std.Io, tools: Tools, out_dir: []const u8, _: Config, items: []const Item, sink: batch.Sink) Error!?[]u8 {
+    std.Io.Dir.cwd().createDirPath(io, out_dir) catch {};
+    if (try fs.check.outputDirectory(gpa, io, out_dir)) |why| return why;
 
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const a = arena.allocator();
     const jobs = try a.alloc(Job, items.len);
     for (items, jobs, 0..) |item, *job, i| {
-        const codec = if (item.done) "" else for (items[0..i], jobs[0..i]) |other, before| {
-            if (!other.done and std.mem.eql(u8, other.source, item.source)) break before.codec;
-        } else blk: {
-            if (try checkAudio(gpa, io, item.source)) |why| return .{ .failed = why };
-            var codec: []const u8 = "";
-            if (try readCodec(gpa, a, io, tools.ffprobe, item.source, &codec)) |why| return .{ .failed = why };
-            break :blk codec;
-        };
         const fields: patterns.Fields = .{ .number = item.track.number, .title = item.track.title, .artist = item.track.artist };
         const src_ext = try split_args.sourceExtension(a, item.source);
-        job.* = .{ .codec = codec, .name = try split_args.outputFileName(a, fields, item.output_name, split_args.outputExtensionFor(src_ext)) };
+        job.name = try split_args.outputFileName(a, fields, item.output_name, split_args.outputExtensionFor(src_ext));
         for (jobs[0..i]) |other| if (std.ascii.eqlIgnoreCase(other.name, job.name))
-            return failed(gpa, "Two tracks have the same output name: {s}", .{job.name});
+            return try std.fmt.allocPrint(gpa, "Two tracks have the same output name: {s}", .{job.name});
+        if (item.done) continue;
+        job.source = for (items[0..i], jobs[0..i]) |other, before| {
+            if (!other.done and std.mem.eql(u8, other.source, item.source)) break before.source;
+        } else try probe.analyze(a, io, tools.ffprobe, item.source);
     }
 
     var s: Splitter = .{ .gpa = gpa, .io = io, .sink = sink, .ffmpeg = tools.ffmpeg, .out_dir = out_dir, .items = items, .jobs = jobs };
-    errdefer if (s.failure) |why| gpa.free(why);
     try parallel.forEach(io, items.len, &s, Splitter.one);
-    return if (s.failure) |why| .{ .failed = why } else .done;
+    return null;
 }
 
 const Job = struct {
-    /// Empty when it does not matter.
-    codec: []const u8,
     name: []const u8,
+    /// Not set when the item is done.
+    source: probe.Result,
 };
 
 const Splitter = struct {
     gpa: std.mem.Allocator,
     io: std.Io,
-    sink: Sink,
+    sink: batch.Sink,
     ffmpeg: []const u8,
     out_dir: []const u8,
     items: []const Item,
     jobs: []const Job,
     stop: std.atomic.Value(bool) = .init(false),
-    /// Written only by the one that set `stop`.
-    failure: ?[]u8 = null,
 
     fn one(s: *Splitter, index: usize) error{Canceled}!void {
-        if (s.stop.load(.monotonic)) return;
-        var arena: std.heap.ArenaAllocator = .init(s.gpa);
-        defer arena.deinit();
-        const item = s.items[index];
-        if (item.done) return;
-        s.sink.status(index, .processing, "");
-        const failure = runTrack(arena.allocator(), s.io, s.ffmpeg, s.out_dir, item, s.jobs[index]) catch |err| switch (err) {
-            error.Canceled => return error.Canceled,
-            else => @errorName(err),
+        if (s.items[index].done or s.stop.load(.monotonic)) return;
+        try Encode.item(s.gpa, s.io, s.sink, index, s, run);
+    }
+
+    fn run(s: *Splitter, e: *Encode) Error!?[]const u8 {
+        const failure = try s.cut(e);
+        if (failure != null) s.stop.store(true, .monotonic);
+        return failure;
+    }
+
+    fn cut(s: *Splitter, e: *Encode) Error!?[]const u8 {
+        const item = s.items[e.index];
+        const job = s.jobs[e.index];
+        const info = switch (job.source) {
+            .info => |info| info,
+            .failed => |why| return why,
         };
-        s.sink.status(index, if (failure == null) .completed else .failed, failure orelse "");
-        const why = failure orelse return;
-        if (s.stop.swap(true, .monotonic)) return;
-        s.failure = std.fmt.allocPrint(s.gpa, "Failed to split track {d} from {s}: {s}", .{ item.track.number, names.fileName(item.source), why }) catch &[_]u8{};
+        if (try check.track(e.a, item.source, info, item.track)) |why| return why;
+        e.sink.status(e.index, .processing, "");
+        e.progress = .{ .start = item.track.start, .end = item.track.end };
+        const target = try e.reserve(s.out_dir, job.name);
+        const args = try split_args.args(e.a, item.track, item.source, target, info.audio_codec orelse info.codec orelse "");
+        return try e.run(try std.mem.concat(e.a, []const u8, &.{ &.{s.ffmpeg}, args })) orelse e.cutShort();
     }
 };
-
-/// Null when all went well, else the failure.
-fn runTrack(a: std.mem.Allocator, io: std.Io, ffmpeg: []const u8, out_dir: []const u8, item: Item, job: Job) !?[]const u8 {
-    const out = try fs.reserve(a, io, out_dir, job.name);
-    var keep = false;
-    defer if (!keep) fs.discard(io, out);
-    const argv = try std.mem.concat(a, []const u8, &.{ &.{ffmpeg}, try split_args.args(a, item.track, item.source, out, job.codec) });
-
-    var output: Collected = .{ .a = a };
-    const code = switch (try runHelper(a, io, argv, &output)) {
-        .cannot_run => |why| return why,
-        .exit => |code| code,
-    };
-    keep = code == 0;
-    if (keep) return null;
-    const text = strings.trim(output.text.items);
-    return try std.fmt.allocPrint(a, "FFmpeg failed with exit code {d}{s}{s}", .{ code, if (text.len > 0) ": " else "", text });
-}
-
-/// Only ffprobe can tell ALAC from AAC, and the bits of a WAV. `codec` is in `a`,
-/// and stays as it is for other files. Returns why it could not, in `gpa`.
-fn readCodec(gpa: std.mem.Allocator, a: std.mem.Allocator, io: std.Io, ffprobe: []const u8, source: []const u8, codec: *[]const u8) !?[]u8 {
-    const format = AudioFormat.fromExtension(try split_args.sourceExtension(a, source));
-    if (format != .alac and format != .wav) return null;
-
-    const argv = [_][]const u8{ ffprobe, "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=codec_name", "-of", "default=noprint_wrappers=1:nokey=1", source };
-    var output: Collected = .{ .a = a };
-    const name = names.fileName(source);
-    switch (try runHelper(gpa, io, &argv, &output)) {
-        .cannot_run => |why| {
-            defer gpa.free(why);
-            return try std.fmt.allocPrint(gpa, "Could not read the audio format of {s}: {s}", .{ name, why });
-        },
-        .exit => |code| if (code != 0) {
-            const text = strings.trim(output.text.items);
-            return try std.fmt.allocPrint(gpa, "Could not read the audio format of {s}: FFprobe failed with exit code {d}{s}{s}", .{ name, code, if (text.len > 0) ": " else "", text });
-        },
-    }
-    codec.* = strings.trim(output.text.items[0 .. std.mem.indexOfAny(u8, output.text.items, "\r\n") orelse output.text.items.len]);
-    return null;
-}
-
-/// The caller frees `cannot_run`.
-const Ran = union(enum) { exit: u32, cannot_run: []u8 };
-
-fn runHelper(gpa: std.mem.Allocator, io: std.Io, argv: []const []const u8, output: *Collected) !Ran {
-    const term = proc.run(gpa, io, .{ .argv = argv }, output.sink()) catch |err| switch (err) {
-        error.Canceled, error.OutOfMemory => return err,
-        else => return .{ .cannot_run = try std.fmt.allocPrint(gpa, "Cannot run program \"{s}\": {s}", .{ argv[0], proc.cannotRun(err) }) },
-    };
-    return .{ .exit = proc.exitCode(term) };
-}
-
-const Collected = struct {
-    a: std.mem.Allocator,
-    text: std.ArrayList(u8) = .empty,
-
-    fn sink(self: *Collected) proc.Output {
-        return .{ .ctx = self, .line = line };
-    }
-
-    fn line(ctx: *anyopaque, _: proc.Stream, text: []const u8) std.mem.Allocator.Error!void {
-        const self: *Collected = @ptrCast(@alignCast(ctx));
-        try self.text.appendSlice(self.a, text);
-        try self.text.appendSlice(self.a, if (builtin.os.tag == .windows) "\r\n" else "\n");
-    }
-};
-
-fn checkAudio(gpa: std.mem.Allocator, io: std.Io, path: []const u8) !?[]u8 {
-    const stat = std.Io.Dir.cwd().statFile(io, path, .{}) catch
-        return try std.fmt.allocPrint(gpa, "Audio file does not exist: {s}", .{path});
-    if (stat.kind != .file) return try std.fmt.allocPrint(gpa, "Audio path is not a file: {s}", .{path});
-    const ext = try split_args.sourceExtension(gpa, path);
-    defer gpa.free(ext);
-    if (AudioFormat.fromExtension(ext) != null) return null;
-    return try std.fmt.allocPrint(gpa, "Unsupported audio format '{s}' for file: {s}. Supported: wav, flac, ape, mp3, ogg, m4a", .{ ext, names.fileName(path) });
-}
-
-fn checkOutputDir(gpa: std.mem.Allocator, io: std.Io, path: []const u8) !?[]u8 {
-    const cwd = std.Io.Dir.cwd();
-    if (cwd.statFile(io, path, .{})) |stat| {
-        if (stat.kind == .directory) return null;
-        return try std.fmt.allocPrint(gpa, "Output path exists but is not a directory: {s}", .{path});
-    } else |_| {}
-    cwd.createDirPath(io, path) catch return try std.fmt.allocPrint(gpa, "Could not create output directory: {s}", .{path});
-    return null;
-}
-
-fn failed(gpa: std.mem.Allocator, comptime fmt: []const u8, args: anytype) !Outcome {
-    return .{ .failed = try std.fmt.allocPrint(gpa, fmt, args) };
-}

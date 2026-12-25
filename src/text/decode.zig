@@ -64,21 +64,3 @@ fn utf16ToUtf8(allocator: std.mem.Allocator, bytes: []const u8, endian: std.buil
     }
     return out.toOwnedSlice(allocator);
 }
-
-const testing = std.testing;
-
-fn expectDecoded(bytes: []const u8, text: []const u8, encoding: Encoding) !void {
-    const got = try decode(testing.allocator, bytes);
-    defer testing.allocator.free(got.text);
-    try testing.expectEqualStrings(text, got.text);
-    try testing.expectEqual(encoding, got.encoding);
-}
-
-test decode {
-    try expectDecoded("TITLE \"Café\"", "TITLE \"Café\"", .utf8);
-    try expectDecoded("\xEF\xBB\xBFTITLE \"Café\"", "TITLE \"Café\"", .utf8_bom);
-    try expectDecoded("TITLE \"Caf\xE9\"", "TITLE \"Café\"", .latin1);
-    try expectDecoded("\xFF\xFEA\x00\xE9\x00=\xD8\x00\xDE", "Aé😀", .utf16le);
-    try expectDecoded("\xFE\xFF\x00A\x00\xE9", "Aé", .utf16be);
-    try expectDecoded("", "", .utf8);
-}

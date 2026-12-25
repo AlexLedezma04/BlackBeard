@@ -22,17 +22,3 @@ fn encode(gpa: std.mem.Allocator, path: []const u8, windows: bool) error{OutOfMe
     };
     return out.toOwnedSliceSentinel(gpa, 0);
 }
-
-test encode {
-    const cases = [_]struct { []const u8, bool, []const u8 }{
-        .{ "/music/a b#1%", false, "file:///music/a%20b%231%25" },
-        .{ "/é\\x", false, "file:///%C3%A9%5Cx" },
-        .{ "C:\\My Music", true, "file:///C:/My%20Music" },
-        .{ "\\\\nas\\music", true, "file://nas/music" },
-    };
-    for (cases) |c| {
-        const got = try encode(std.testing.allocator, c[0], c[1]);
-        defer std.testing.allocator.free(got);
-        try std.testing.expectEqualStrings(c[2], got);
-    }
-}

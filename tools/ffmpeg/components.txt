@@ -36,6 +36,67 @@ decoder dst
 decoder mjpeg
 decoder png
 
+# Video
+decoder h264
+decoder hevc
+decoder libdav1d
+decoder vp8
+decoder vp9
+decoder mpeg1video
+decoder mpeg2video
+decoder mpeg4
+decoder msmpeg4v1
+decoder msmpeg4v2
+decoder msmpeg4v3
+decoder h263
+decoder flv
+decoder wmv1
+decoder wmv2
+decoder wmv3
+decoder vc1
+decoder theora
+decoder prores
+decoder dnxhd
+decoder dvvideo
+decoder ffv1
+decoder rawvideo
+# Old AVI, MOV, Flash and RealMedia files.
+decoder huffyuv
+decoder cinepak
+decoder indeo5
+decoder svq3
+decoder vp6
+decoder vp6a
+decoder vp6f
+decoder rv30
+decoder rv40
+# Its sound
+decoder ac3
+decoder eac3
+decoder dca
+decoder mp2
+decoder wmav1
+decoder wmav2
+decoder wmapro
+decoder amrnb
+decoder pcm_bluray
+decoder aac_latm
+decoder pcm_mulaw
+decoder pcm_alaw
+decoder adpcm_ms
+decoder adpcm_ima_wav
+decoder adpcm_ima_qt
+decoder adpcm_swf
+decoder qdm2
+decoder cook
+# Its text subtitles; picture ones are only copied.
+decoder subrip
+decoder ass
+decoder ssa
+decoder movtext
+decoder webvtt
+decoder text
+
 encoder flac
 encoder alac
 encoder wavpack
@@ -45,6 +106,12 @@ encoder pcm_s16le
 encoder pcm_s24le
 encoder pcm_s32le
 encoder png
+encoder libsvtav1
+encoder mpeg4
+encoder movtext
+encoder subrip
+encoder webvtt
+encoder libopus
 
 demuxer flac
 demuxer wav
@@ -61,6 +128,25 @@ demuxer iff
 demuxer mlp
 demuxer truehd
 demuxer mpegps
+demuxer matroska
+demuxer avi
+demuxer mpegts
+demuxer mpegtsraw
+demuxer mpegvideo
+demuxer asf
+demuxer flv
+demuxer rm
+demuxer dv
+demuxer mxf
+demuxer m4v
+demuxer h264
+demuxer hevc
+# To recognise what a transport stream does not name.
+demuxer ac3
+demuxer eac3
+demuxer dts
+demuxer loas
+demuxer dvbsub
 
 # aiff: the CUE Splitter copies a source into its own format.
 muxer flac
@@ -71,6 +157,10 @@ muxer adts
 muxer mp3
 muxer wv
 muxer aiff
+muxer matroska
+muxer webm
+muxer mov
+muxer avi
 muxer null
 
 parser flac
@@ -81,6 +171,22 @@ parser vorbis
 parser opus
 parser mjpeg
 parser png
+parser h264
+parser hevc
+parser av1
+parser vp8
+parser vp9
+parser mpegvideo
+parser mpeg4video
+parser h263
+parser vc1
+parser rv34
+parser cook
+parser ac3
+parser dca
+parser aac_latm
+parser dvbsub
+parser dvdsub
 
 protocol file
 protocol pipe
@@ -95,4 +201,16 @@ filter scale
 filter pan
 filter channelmap
 
+# Interlaced and rotated video.
+filter bwdif
+filter setparams
+filter transpose
+filter hflip
+filter vflip
+# The tests compare a result with its source.
+filter ssim
+encoder wrapped_avframe
+
 bsf aac_adtstoasc
+# To copy video out of a transport stream.
+bsf extract_extradata

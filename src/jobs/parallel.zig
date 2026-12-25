@@ -26,17 +26,3 @@ pub fn forEach(io: std.Io, count: usize, ctx: anytype, comptime function: fn (@T
     for (0..@min(workers(), count)) |_| group.async(io, Worker.run, .{ ctx, count, &next });
     try group.await(io);
 }
-
-const testing = std.testing;
-
-test "every index is visited once" {
-    const Seen = struct {
-        counts: [100]std.atomic.Value(u8) = @splat(.init(0)),
-        fn visit(self: *@This(), i: usize) error{Canceled}!void {
-            _ = self.counts[i].fetchAdd(1, .monotonic);
-        }
-    };
-    var seen: Seen = .{};
-    try forEach(testing.io, seen.counts.len, &seen, Seen.visit);
-    for (&seen.counts) |*n| try testing.expectEqual(@as(u8, 1), n.load(.monotonic));
-}

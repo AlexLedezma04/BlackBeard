@@ -1,3 +1,4 @@
+pub const encode = @import("encode.zig");
 pub const formats = @import("formats.zig");
 pub const probe = @import("probe.zig");
 pub const progress = @import("progress.zig");

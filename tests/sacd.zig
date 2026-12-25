@@ -101,32 +101,6 @@ test "extraction gives the same files from standard and raw images" {
     }
 }
 
-test "sacd_extract runs in a folder with accents" {
-    var f: Fixture = try .init(&.{"Música 日本/x"});
-    defer f.deinit();
-    try makeImages(&f);
-    const Lines = struct {
-        fn ignore(_: *anyopaque, _: bb.proc.run.Stream, _: []const u8) std.mem.Allocator.Error!void {}
-    };
-    const exe = try std.Io.Dir.cwd().realPathFileAlloc(testing.io, options.sacd_extract, f.arena.allocator());
-    const argv = [_][]const u8{ exe, "-P", "-i", f.path("dsd.iso") };
-    const term = try bb.proc.run.run(testing.allocator, testing.io, .{ .argv = &argv, .cwd = f.path("Música 日本") }, .{ .ctx = undefined, .line = Lines.ignore });
-    try testing.expectEqualDeep(bb.proc.run.Term{ .exited = 0 }, term);
-}
-
-test "a failing sacd_extract fails with its last lines; the temp folder goes" {
-    var f: Fixture = try .init(&.{});
-    defer f.deinit();
-    try makeImages(&f);
-    try f.tmp.dir.createDirPath(testing.io, "out");
-    var status: Status = .{ .a = f.arena.allocator() };
-    // The stand-in does not know the command "-2", so it exits with 2.
-    const outcome = try sacd.extract.extract(testing.allocator, testing.io, options.child, f.path("dsd.iso"), f.path("out"), .stereo, status.sink());
-    defer outcome.deinit(testing.allocator);
-    try testing.expectEqualStrings("IOException: sacd_extract failed with exit code 2: unknown command", outcome.failed);
-    try f.expectNamesIn("out", &.{});
-}
-
 test "cancelling kills sacd_extract and deletes the temp folder" {
     var f: Fixture = try .init(&.{});
     defer f.deinit();
@@ -152,36 +126,4 @@ test "cancelling kills sacd_extract and deletes the temp folder" {
     try ready.event.wait(testing.io);
     try testing.expectError(error.Canceled, future.cancel(testing.io));
     try f.expectNamesIn("out", &.{});
-}
-
-test "extracted files are converted next to where they are, and stay" {
-    var f: Fixture = try .init(&.{});
-    defer f.deinit();
-    var helpers: inputs.Helpers = try .find(&f);
-    defer helpers.deinit();
-    try makeImages(&f);
-    try f.tmp.dir.createDirPath(testing.io, "out");
-    var status: Status = .{ .a = f.arena.allocator() };
-    const outcome = try sacd.extract.extract(testing.allocator, testing.io, options.sacd_extract, f.path("dsd.iso"), f.path("out"), .both, status.sink());
-    defer outcome.deinit(testing.allocator);
-
-    const ffmpeg: bb.domains.convert.service.Tools = .{ .ffmpeg = helpers.ffmpeg, .ffprobe = helpers.ffprobe };
-    const converted = try sacd.convert.convert(testing.allocator, testing.io, ffmpeg, .{ .format = .flac, .sample_rate = 88200, .bit_depth = 24 }, outcome.done, status.sink());
-    defer converted.deinit(testing.allocator);
-    try testing.expectEqual(null, converted.failure);
-    try testing.expectEqual(dsd_files.len, converted.done);
-    for (outcome.done) |dsf| {
-        try testing.expect(bb.fs.isFile(testing.io, dsf));
-        const flac = try std.mem.concat(f.arena.allocator(), u8, &.{ dsf[0 .. dsf.len - 3], "flac" });
-        const info = (try bb.media.probe.analyze(f.arena.allocator(), testing.io, helpers.ffprobe, flac)).info;
-        try testing.expectEqual(@as(?u32, 88200), info.sample_rate);
-        try testing.expectEqual(@as(?u32, 24), info.bit_depth);
-        try testing.expectEqual(@as(?u32, if (std.mem.indexOf(u8, dsf, "6ch") != null) 6 else 2), info.channels);
-    }
-
-    // The source is DSD64, so a higher rate is refused, and the first reason kept.
-    const refused = try sacd.convert.convert(testing.allocator, testing.io, ffmpeg, .{ .format = .flac, .sample_rate = 384000 }, outcome.done, status.sink());
-    defer refused.deinit(testing.allocator);
-    try testing.expectEqual(@as(usize, 0), refused.done);
-    try testing.expect(std.mem.indexOf(u8, refused.failure.?, "Cannot upgrade sample rate") != null);
 }

@@ -10,3 +10,13 @@ mlp mlp https://fate-suite.ffmpeg.org/lossless-audio/luckynight-partial.mlp 977d
 truehd thd https://fate-suite.ffmpeg.org/truehd/ticket-1726-monocut.thd ca1f6a3deb550fa17f50c9fa8e54904413b75c972a4cb6583735db8672fe7833
 m4a-alac m4a https://fate-suite.ffmpeg.org/lossless-audio/inside.m4a 882dd6d3636175459564df1be2c17719bf0df3d5842ff3a03c59f8a32774bf0b
 mp3-cover mp3 https://fate-suite.ffmpeg.org/exif/embedded_small.mp3 4ab7aa42d4037f8530ae73dab7684948a3b21d36448bf5db86947f5dd755ddbe
+# Video: interlaced, HDR10 with rotation, Dolby Vision over HDR10, cut off, text
+# subtitles, a TV recording, a Dolby Vision disc, and a DivX file.
+video-interlaced mp4 https://fate-suite.ffmpeg.org/h264/interlaced_crop.mp4 49559668e71f3a9ef5f1dbe092980e58262857d625a26bfc3016336d1aaf6c11
+video-hdr10 mkv https://fate-suite.ffmpeg.org/mkv/hdr10tags-both.mkv a136317f7151436a4e25b3c4a9f78d0d378adde3283c81232cfdaf657f9b1a9b
+video-dolby mp4 https://fate-suite.ffmpeg.org/mov/dovi-p81.mp4 3313278f3dc49b0b3680ec7c3d72622ec0a770faff9721c5842aaf899d5471c5
+video-cut mkv https://fate-suite.ffmpeg.org/mkv/test7_cut.mkv f0040ccef0365409e09d8e21800c9c7fd6a33f4b99f77fdcdc5e80e9c913ae8d
+video-text mp4 https://fate-suite.ffmpeg.org/sub/MovText_capability_tester.mp4 636ba1bdf1ab65a3de6c3e99b097a6ce93a4f971d7eae90171e55ab848adf61f
+video-tv ts https://fate-suite.ffmpeg.org/mpegts/loewe.ts f93d2b5d78e4f04027c635e8e1dd866dcf35c233a0fa508f3bcc6a656fba286e
+video-disc ts https://fate-suite.ffmpeg.org/mpegts/dovi-p7.ts 79f741541ec23818018382caf5d10fa71e5a9b07d8552bdaa2a87c16787d0548
+video-divx avi https://fate-suite.ffmpeg.org/mpeg4/packed_bframes.avi 450a89377f024ce11d176d2be0fa3756df005aa45294866b383fee18a17cbf48

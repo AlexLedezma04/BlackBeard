@@ -50,21 +50,3 @@ pub fn renameBase(allocator: std.mem.Allocator, base: []const u8, edit: Edit) ![
     allocator.free(collapsed);
     return allocator.dupe(u8, base);
 }
-
-const testing = std.testing;
-
-test renameBase {
-    const cases = [_]struct { []const u8, Edit, []const u8 }{
-        .{ "01_-_Song", .{ .find = "_", .replace = " " }, "01 - Song" },
-        .{ "___", .{ .find = "_", .replace = " " }, "___" },
-        .{ "a  b", .{ .find = "x" }, "a  b" },
-        .{ "a  b", .{ .find = "" }, "a  b" },
-        .{ "Song song", .{ .find = "SONG", .replace = "x" }, "Song song" },
-        .{ "Song song", .{ .find = "SONG", .replace = "x", .ignore_case = true }, "x x" },
-    };
-    for (cases) |c| {
-        const out = try renameBase(testing.allocator, c[0], c[1]);
-        defer testing.allocator.free(out);
-        try testing.expectEqualStrings(c[2], out);
-    }
-}

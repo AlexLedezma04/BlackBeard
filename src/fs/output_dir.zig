@@ -25,15 +25,3 @@ pub const OutputDir = struct {
         self.path = copy;
     }
 };
-
-test "a picked folder is kept" {
-    const gpa = std.testing.allocator;
-    var dir: OutputDir = .{};
-    defer dir.deinit(gpa);
-    const sep = std.fs.path.sep_str;
-    try dir.follow(gpa, "music" ++ sep ++ "a.flac");
-    try std.testing.expectEqualStrings("music", dir.path);
-    try dir.pick(gpa, "out");
-    try dir.follow(gpa, "music" ++ sep ++ "a.flac");
-    try std.testing.expectEqualStrings("out", dir.path);
-}

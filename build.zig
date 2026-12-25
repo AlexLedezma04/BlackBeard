@@ -40,9 +40,12 @@ pub fn build(b: *std.Build) void {
         b.getInstallStep().dependOn(&b.addInstallArtifact(host_sacd_extract, .{ .dest_dir = .{ .override = .{ .custom = dir } } }).step);
     }
 
+    // Our ffmpeg, when `tools/ffmpeg/build.sh` was run.
+    const tools_dir = b.root.joinString(b.allocator, b.pathJoin(&.{ ".cache", "helpers", b.fmt("ffmpeg-{s}", .{ffmpegVersion(b)}), hostHelperTarget(b), "bin" })) catch @panic("OOM");
     // The installed copy: the one in the cache has no helpers next to it.
     const run = b.addRunFile(.{ .relative = .{ .base = .install_bin, .sub_path = exe.out_filename } });
     run.step.dependOn(b.getInstallStep());
+    run.setEnvironmentVariable("BLACKBEARD_TOOLS_DIR", tools_dir);
     b.step("run", "Run BlackBeard").dependOn(&run.step);
 
     const sdl_free = b.createModule(.{
@@ -66,7 +69,7 @@ pub fn build(b: *std.Build) void {
     test_options.addOptionPath("make_inputs", b.path("tools/ffmpeg/make_inputs.py"));
     test_options.addOptionPath("sacd_extract", host_sacd_extract.getEmittedBin());
     // Tests that need these skip when `tools/ffmpeg/build.sh` or `smoke.sh` was not run.
-    test_options.addOption([]const u8, "tools_dir", b.root.joinString(b.allocator, b.pathJoin(&.{ ".cache", "helpers", b.fmt("ffmpeg-{s}", .{ffmpegVersion(b)}), hostHelperTarget(b), "bin" })) catch @panic("OOM"));
+    test_options.addOption([]const u8, "tools_dir", tools_dir);
     test_options.addOption([]const u8, "fixtures_dir", b.root.joinString(b.allocator, b.pathJoin(&.{ ".cache", "fixtures" })) catch @panic("OOM"));
     const test_step = b.step("test", "Run SDL-free unit and integration tests");
     const test_options_mod = test_options.createModule();
@@ -74,7 +77,7 @@ pub fn build(b: *std.Build) void {
     addTests(b, unit_step, sdl_free);
     test_step.dependOn(unit_step);
     // One program per file, so the slow ones run at the same time.
-    for ([_][]const u8{ "proc", "split", "sacd", "probe", "convert", "convert_queue", "trash" }) |name| {
+    for ([_][]const u8{ "proc", "split", "sacd", "convert", "panels", "video", "trash" }) |name| {
         addTests(b, test_step, b.createModule(.{
             .root_source_file = b.path(b.fmt("tests/{s}.zig", .{name})),
             .target = target,

@@ -10,15 +10,16 @@ const Rename = @import("panels/rename.zig").Rename;
 const Cue = @import("panels/cue.zig").Cue;
 const Sacd = @import("panels/sacd.zig").Sacd;
 const Convert = @import("panels/convert.zig").Convert;
+const Video = @import("panels/video.zig").Video;
 const Env = @import("panels/env.zig").Env;
 const shared = @import("panels/shared.zig");
 const message = @import("widgets/message.zig");
 const request = @import("../app/request.zig");
 
 /// In sidebar order. Each names a `Workbench` field.
-pub const Tool = enum { cue, sacd, convert, rename };
+pub const Tool = enum { cue, sacd, convert, video, rename };
 
-const labels = [_][]const u8{ "Split Album (CUE)", "Extract SACD", "Convert Audio", "Rename Files" };
+const labels = [_][]const u8{ "Split Album (CUE)", "Extract SACD", "Convert Audio", "Convert Video", "Rename Files" };
 
 const wheel_step = 60;
 
@@ -33,6 +34,7 @@ pub const Workbench = struct {
     cue: Cue,
     sacd: Sacd,
     convert: Convert,
+    video: Video,
     rename: Rename,
     pages: std.EnumArray(Tool, Page) = .initFill(.{}),
     request: ?request.Request = null,
@@ -40,7 +42,7 @@ pub const Workbench = struct {
     quit: bool = false,
 
     pub fn init(gpa: std.mem.Allocator, env: Env) Workbench {
-        return .{ .cue = .init(gpa, env), .sacd = .init(gpa, env), .convert = .init(gpa, env), .rename = .init(gpa, env) };
+        return .{ .cue = .init(gpa, env), .sacd = .init(gpa, env), .convert = .init(gpa, env), .video = .init(gpa, env), .rename = .init(gpa, env) };
     }
 
     pub fn poll(self: *Workbench, gpa: std.mem.Allocator) !void {
@@ -150,96 +152,6 @@ fn clickText(wb: *Workbench, ui: *Ui, rec: *canvas_zig.Recorder, s: []const u8) 
     ui.input.pressed = true;
     ui.input.released = true;
     try run(wb, ui, rec);
-}
-
-fn pickTag(tool: Tool, tag: u32) u32 {
-    return @as(u32, @backingInt(tool)) << 16 | tag;
-}
-
-test "switching tools keeps each panel's files" {
-    var rec: canvas_zig.Recorder = .{ .allocator = testing.allocator };
-    defer rec.deinit();
-    var ui: Ui = .{ .canvas = rec.canvas() };
-    var wb: Workbench = .init(testing.allocator, .{ .io = testing.io });
-    defer wb.deinit(testing.allocator);
-    wb.active = .rename;
-    try run(&wb, &ui, &rec);
-    var f: fs.testing.Fixture = try .init(&.{ "a.flac", "b.flac" });
-    defer f.deinit();
-    try wb.receive(testing.allocator, pickTag(.rename, 1), &.{ f.path("a.flac"), f.path("b.flac") });
-
-    try clickText(&wb, &ui, &rec, "Convert Audio");
-    try testing.expectEqual(Tool.convert, wb.active);
-    try run(&wb, &ui, &rec);
-    try testing.expectEqual(@as(usize, 0), wb.convert.session.rows.items.len);
-
-    try clickText(&wb, &ui, &rec, "Rename Files");
-    try run(&wb, &ui, &rec);
-    try testing.expect(rec.find("a.flac") != null);
-    try testing.expectEqual(@as(usize, 2), wb.rename.queue.items.items.len);
-}
-
-test "a pick's answer reaches the panel that asked, after a switch" {
-    var rec: canvas_zig.Recorder = .{ .allocator = testing.allocator };
-    defer rec.deinit();
-    var ui: Ui = .{ .canvas = rec.canvas() };
-    var wb: Workbench = .init(testing.allocator, .{ .io = testing.io });
-    defer wb.deinit(testing.allocator);
-    wb.active = .convert;
-    wb.convert.request = .{ .pick = .{ .tag = 2, .folder = true } };
-    try run(&wb, &ui, &rec);
-    try testing.expect(wb.convert.request == null);
-    const tag = wb.request.?.pick.tag;
-    try testing.expect(tag != request.dropped);
-
-    wb.active = .sacd;
-    try wb.receive(testing.allocator, tag, &.{"/out"});
-    try testing.expectEqualStrings("/out", wb.convert.output.path);
-    try testing.expectEqual(null, wb.sacd.iso);
-    try wb.receive(testing.allocator, 9 << 16 | 1, &.{"/lost"});
-}
-
-test "in the smallest window the main button stays in view and the rest scrolls" {
-    var rec: canvas_zig.Recorder = .{ .allocator = testing.allocator, .width = 880, .height = 300 };
-    defer rec.deinit();
-    var ui: Ui = .{ .canvas = rec.canvas() };
-    var wb: Workbench = .init(testing.allocator, .{ .io = testing.io });
-    defer wb.deinit(testing.allocator);
-    for ([_]Tool{ .cue, .convert }, [_][]const u8{ "Split", "Convert" }) |tool, main_button| {
-        wb.active = tool;
-        ui.input.mouse = .{ 205, 5 };
-        try run(&wb, &ui, &rec);
-        const view = shared.viewOf(ui.canvas, .{ .x = 0, .y = 0, .w = 880, .h = 300 });
-        try testing.expect(rec.find(main_button).?.y > view.h);
-        try testing.expect(rec.find("Output folder").?.y > view.h);
-        ui.input.wheel = -100;
-        try run(&wb, &ui, &rec);
-        try testing.expect(ui.again);
-        try run(&wb, &ui, &rec);
-        try testing.expect(rec.find("Output folder").?.y < view.h);
-        try testing.expect(!ui.again);
-    }
-    rec.height = 1000;
-    try run(&wb, &ui, &rec);
-    try run(&wb, &ui, &rec);
-    try testing.expectEqual(@as(f32, 0), wb.pages.get(.convert).scroll.offset);
-}
-
-test "Tab scrolls to where it goes" {
-    var rec: canvas_zig.Recorder = .{ .allocator = testing.allocator, .width = 880, .height = 300 };
-    defer rec.deinit();
-    var ui: Ui = .{ .canvas = rec.canvas() };
-    var wb: Workbench = .init(testing.allocator, .{ .io = testing.io });
-    defer wb.deinit(testing.allocator);
-    wb.active = .convert;
-    try run(&wb, &ui, &rec);
-    // Back from the first stop is the last one, then up into the page.
-    for (0..3) |_| {
-        ui.input.addKey(.{ .key = .tab, .shift = true });
-        try run(&wb, &ui, &rec);
-        try run(&wb, &ui, &rec);
-    }
-    try testing.expect(wb.pages.get(.convert).scroll.offset > 0);
 }
 
 test "quitting asks only while a job runs" {

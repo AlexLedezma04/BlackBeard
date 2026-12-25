@@ -12,5 +12,8 @@ runs:
         path: .cache/helpers/*/${{ inputs.target }}
         key: ffmpeg-${{ inputs.target }}-${{ hashFiles('tools/ffmpeg/*.sh', 'tools/ffmpeg/sources.txt', 'tools/ffmpeg/components.txt') }}
     - if: steps.cache.outputs.cache-hit != 'true'
+      run: sudo apt-get update -qq && sudo apt-get install -y -qq nasm meson ninja-build
+      shell: bash
+    - if: steps.cache.outputs.cache-hit != 'true'
       run: tools/ffmpeg/build.sh ${{ inputs.target }}
       shell: bash

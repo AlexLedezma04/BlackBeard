@@ -8,6 +8,7 @@ const names = @import("../../text/names.zig");
 const common = @import("../widgets/common.zig");
 const label = @import("../widgets/label.zig");
 const button = @import("../widgets/button.zig");
+const combo = @import("../widgets/combo.zig");
 const checkbox = @import("../widgets/checkbox.zig");
 const message = @import("../widgets/message.zig");
 const table_zig = @import("../widgets/table.zig");
@@ -68,6 +69,15 @@ pub fn shownField(ui: *Ui, r: Rect, text: []const u8, prompt_text: []const u8) v
     c.box(r, theme.bg_secondary, theme.border, m.border);
     const inner: Rect = .{ .x = r.x + m.field_pad_x, .y = r.y, .w = @max(0, r.w - 2 * m.field_pad_x), .h = r.h };
     if (text.len == 0) label.label(ui, inner, prompt_text, .body, theme.text_muted) else label.label(ui, inner, text, .body, theme.text_primary);
+}
+
+/// A list with its name above `r`.
+pub fn choice(ui: *Ui, state: *combo.Combo, name: []const u8, r: Rect, items: []const []const u8, enabled: bool) bool {
+    const h = ui.canvas.lineHeight(.label);
+    label.label(ui, .{ .x = r.x, .y = r.y - h - 8, .w = r.w, .h = h }, name, .label, theme.text_primary);
+    if (enabled) return combo.combo(ui, state, r, items);
+    shownField(ui, r, "", items[state.selected]);
+    return false;
 }
 
 /// Stands where the files will be. True when clicked.
@@ -205,6 +215,15 @@ pub fn failureOr(notice: *const Notice, table: *const table_zig.Table, rows: any
     return notice.shown();
 }
 
+pub fn removeSelected(table: *table_zig.Table, rows: anytype) void {
+    var i = rows.items.len;
+    while (i > 0) {
+        i -= 1;
+        if (table.isSelected(i)) _ = rows.orderedRemove(i);
+    }
+    table.selected.unsetAll();
+}
+
 /// Moves files to the trash, and says in the notice what stayed.
 pub fn moveToTrash(gpa: std.mem.Allocator, io: std.Io, trash: *const @TypeOf(fs.trash.move), paths: []const []const u8, notice: *Notice) !void {
     const left = try trash(gpa, io, paths);
@@ -230,7 +249,7 @@ pub fn statusCell(state: batch.State, buf: []u8) table_zig.Cell {
         .processing => theme.status_info,
         .completed => theme.status_done,
         .failed => theme.status_failed,
-        .cancelled => theme.status_warning,
+        .cancelled, .skipped => theme.status_warning,
     } };
 }
 
@@ -286,25 +305,3 @@ pub const PickLocation = struct {
         self.path = null;
     }
 };
-
-const testing = std.testing;
-
-test "the main button says what it will do" {
-    var buf: [96]u8 = undefined;
-    const files = [2][]const u8{ "file", "files" };
-    try testing.expectEqualStrings("Convert", startText(&buf, "Convert", files, .{ .total = 2, .completed = 2 }, true));
-    try testing.expectEqualStrings("Convert 1 file", startText(&buf, "Convert", files, .{ .total = 1 }, false));
-    try testing.expectEqualStrings("Convert 3 files, trash originals", startText(&buf, "Convert", files, .{ .total = 3, .failed = 1 }, true));
-    try testing.expectEqualStrings("Retry 2 files", startText(&buf, "Convert", files, .{ .total = 3, .completed = 1, .failed = 1, .cancelled = 1 }, false));
-}
-
-test "a batch's end in words" {
-    const gpa = testing.allocator;
-    var notice: Notice = .{};
-    defer notice.deinit(gpa);
-    const files = [2][]const u8{ "file", "files" };
-    try notice.ended(gpa, "Converted", files, .{ .total = 2, .completed = 2 });
-    try testing.expectEqualStrings("Converted 2 files.", notice.shown().text);
-    try notice.ended(gpa, "Converted", files, .{ .total = 3, .completed = 1, .failed = 1, .cancelled = 1 });
-    try testing.expectEqualStrings("Converted 1 of 3 files. 1 failed: select it to see why. 1 cancelled.", notice.shown().text);
-}

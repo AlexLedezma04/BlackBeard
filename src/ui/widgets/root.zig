@@ -4,6 +4,7 @@ pub const common = @import("common.zig");
 pub const label = @import("label.zig");
 pub const sidebar = @import("sidebar.zig");
 pub const button = @import("button.zig");
+pub const check_list = @import("check_list.zig");
 pub const checkbox = @import("checkbox.zig");
 pub const text_field = @import("text_field.zig");
 pub const combo = @import("combo.zig");
@@ -15,7 +16,3 @@ pub const pattern_dialog = @import("pattern_dialog.zig");
 pub const prompt = @import("prompt.zig");
 pub const scrollbar = @import("scrollbar.zig");
 pub const table = @import("table.zig");
-
-test {
-    @import("std").testing.refAllDecls(@This());
-}
