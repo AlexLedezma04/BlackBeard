@@ -16,7 +16,7 @@ Get it from the [Releases](https://github.com/AlexLedezma04/BlackBeard/releases/
 
 | System | Installer | No installer |
 |---|---|---|
-| Windows | `.msi` | `.exe` |
+| Windows | `.msi` | |
 | macOS 11 or later, Intel and Apple silicon | `.pkg` | `.dmg` |
 | Linux | `.tar.gz` | `.AppImage` |
 
