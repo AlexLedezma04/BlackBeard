@@ -14,14 +14,15 @@ The media manager for pirates: a small desktop app for your music and videos, on
 
 Get it from the [Releases](https://github.com/AlexLedezma04/BlackBeard/releases/latest) page. Everything it needs is included.
 
-| System | File |
-|---|---|
-| Windows, installer | `.msi` |
-| Windows, portable | `.exe` |
-| macOS 11 or later, Intel and Apple silicon | `.dmg` |
-| Linux | `.AppImage` |
+| System | Installer | No installer |
+|---|---|---|
+| Windows | `.msi` | `.exe` |
+| macOS 11 or later, Intel and Apple silicon | `.pkg` | `.dmg` |
+| Linux | `.tar.gz` | `.AppImage` |
 
 For Windows and Linux, choose `x86_64` for most computers and `aarch64` for ARM ones.
+
+On Linux, unpack the `.tar.gz` and run `./install.sh`. To remove BlackBeard, run `./uninstall.sh`.
 
 ## Build
 

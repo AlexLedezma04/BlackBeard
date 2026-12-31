@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Makes the download of one target in zig-out/packages/: an AppImage for Linux, a
-# portable exe for Windows, a universal disk image for macOS (on a mac only). For
-# the .msi it leaves the Windows files in zig-out/msi/.
+# Makes the downloads of one target in zig-out/packages/: an AppImage and a .tar.gz
+# with an install script for Linux, a portable exe for Windows, a universal .pkg
+# installer and disk image for macOS (on a mac only). For the .msi it leaves the
+# Windows files in zig-out/msi/.
 # "sources" makes the helpers' source archive.
 # Usage: tools/package/package.sh <linux|windows>-<x86_64|aarch64> | macos-universal | sources
 set -euo pipefail
@@ -118,10 +119,22 @@ if [[ $os == macos ]]; then
   for f in "$bin"/* "$work/$name/BlackBeard.app"; do
     codesign --force --options runtime --sign - "$f"
   done
+  pkgbuild --analyze --root "$work/$name" "$work/parts.plist"
+  # Else it would update a copy found elsewhere instead of /Applications.
+  plutil -replace 0.BundleIsRelocatable -bool NO "$work/parts.plist"
+  pkgbuild --root "$work/$name" --component-plist "$work/parts.plist" --install-location /Applications \
+    --identifier com.alexledezma.blackbeard --version "$version" "$work/blackbeard.pkg"
+  productbuild --package "$work/blackbeard.pkg" "$out/$name.pkg"
   ln -s /Applications "$work/$name/Applications"
   hdiutil create -quiet -ov -volname BlackBeard -srcfolder "$work/$name" -format UDZO "$out/$name.dmg"
   exit
 fi
+
+cp "$here/blackbeard.desktop" "$app/"
+cp assets/icons/icon-256.png "$app/blackbeard.png"
+cp "$here/install.sh" "$here/uninstall.sh" "$app/"
+tar -C "$work" --sort=name --owner=root:0 --group=root:0 -czf "$out/$name.tar.gz" "$name"
+rm "$app/install.sh" "$app/uninstall.sh"
 
 # An AppImage is a runtime with the app's folder as a squashfs behind it.
 mkdir -p .cache/src
@@ -131,8 +144,6 @@ if [[ ! -f "$runtime" ]]; then
   mv "$runtime.part" "$runtime"
 fi
 echo "$runtime_sha  $runtime" | sha256sum -c --quiet -
-cp "$here/blackbeard.desktop" "$app/"
-cp assets/icons/icon-256.png "$app/blackbeard.png"
 ln -s blackbeard.png "$app/.DirIcon"
 ln -s blackbeard "$app/AppRun"
 mksquashfs "$app" "$work/app.squashfs" -root-owned -noappend -comp zstd -quiet -no-progress
