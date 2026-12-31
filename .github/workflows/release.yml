@@ -50,7 +50,8 @@ jobs:
         run: |
           sudo installer -pkg zig-out/packages/*.pkg -target /
           /Applications/BlackBeard.app/Contents/Helpers/ffmpeg -version
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - if: ${{ !startsWith(matrix.target, 'windows') }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: package-${{ matrix.target }}
           path: zig-out/packages/*
@@ -71,12 +72,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: "*-windows-*"
+          pattern: msi-files-*
           path: files
-      - name: The portable exe finds its helpers
+      - name: The app starts and its ffmpeg runs
         run: |
-          BLACKBEARD_SNAPSHOT=frame.bmp timeout 60 files/package-windows-x86_64/*.exe
-          "$LOCALAPPDATA"/BlackBeard/*/bin/ffmpeg.exe -version
+          BLACKBEARD_SNAPSHOT=frame.bmp timeout 60 files/msi-files-windows-x86_64/*/blackbeard.exe
+          files/msi-files-windows-x86_64/*/bin/ffmpeg.exe -version
       - run: dotnet tool install --global wix --version 5.0.2
       - run: |
           mkdir msi

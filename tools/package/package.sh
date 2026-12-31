@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # Makes the downloads of one target in zig-out/packages/: an AppImage and a .tar.gz
-# with an install script for Linux, a portable exe for Windows, a universal .pkg
-# installer and disk image for macOS (on a mac only). For the .msi it leaves the
-# Windows files in zig-out/msi/.
+# with an install script for Linux, a universal .pkg installer and disk image for
+# macOS (on a mac only). For Windows it leaves the files of the .msi in zig-out/msi/.
 # "sources" makes the helpers' source archive.
 # Usage: tools/package/package.sh <linux|windows>-<x86_64|aarch64> | macos-universal | sources
 set -euo pipefail
@@ -103,10 +102,6 @@ elif [[ $os == windows ]]; then
 fi
 
 if [[ $os == windows ]]; then
-  # src/tools/portable.zig unpacks the zip; -A makes its offsets count from the exe's start.
-  (cd "$app" && zip -qrXD "$work/helpers.zip" bin licenses)
-  cat "$app/blackbeard.exe" "$work/helpers.zip" > "$out/$name.exe"
-  zip -qA "$out/$name.exe"
   rm -rf "zig-out/msi/$name"
   mkdir -p zig-out/msi
   mv "$app" zig-out/msi/
